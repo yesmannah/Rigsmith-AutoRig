@@ -854,7 +854,8 @@ def gui(autorun=False):
         el = tk.Label(vp_edit, text="✥ Edit", bg="#2b2a20", fg="#ffd84a", font=FB)
         el.pack(side="left", padx=(px(8), px(8)))
         tooltip(el, "Drag a dot or its arrows to move a joint; rings turn the joints below it.  "
-                    "Double-click: + joints below · W move · E rotate · Ctrl+Z undo")
+                    "Double-click: + joints below · Shift+drag: box select · Shift+click: add/remove · "
+                    "Ctrl+drag: unselect · W move · E rotate · Ctrl+Z undo")
         ed_joint = tk.Label(vp_edit, text="", bg="#2b2a20", fg=C["text"], font=FS, width=17, anchor="w")
         ed_joint.pack(side="left")
         ed_mirror = toggle_btn(vp_edit, "Mirror L/R", lambda: vw.mirror, lambda v: setattr(vw, "mirror", v),

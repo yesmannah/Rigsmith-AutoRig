@@ -130,7 +130,8 @@ class Viewport(OpenGLFrame):
         self.mirror = True       # move the Left/Right partner joint as a mirror image
         self.jsel = None         # index of the selected joint
         self.jaxis = None        # axis arrow / ring being dragged / hovered (0 X, 1 Y, 2 Z)
-        self.jgroup = set()      # double-click: the selected joint with all joints below it
+        self.jgroup = set()      # all selected joints (with jsel) when more than one: double-click, Shift+click, box
+        self._box = None         # Shift / Ctrl + drag: (x0, y0, x1, y1, "add" / "remove") selection rectangle
         self.gizmo = "move"      # W: move arrows, E: rotation rings
         self.gizmo_frac = 0.12   # gizmo size as a share of the viewport height
         self._jtree = None
@@ -421,6 +422,8 @@ class Viewport(OpenGLFrame):
     def _double(self, e):
         if not (self.edit and self.can_edit):
             return
+        if e.state & 0x0005:  # a quick second Shift / Ctrl click toggles like the first one, never chain-selects
+            return self._press(e, "rot")
         i = self._pick(e.x, e.y)
         if i is None:
             return
@@ -430,6 +433,38 @@ class Viewport(OpenGLFrame):
         self._seltag_at = None
         self.request()
         self._edited()
+
+    def _set_selection(self, sel, prefer=None):
+        """select the joints in sel; the gizmo goes on prefer, else on the current joint if still
+        selected, else on the top-most selected joint (the one the others hang from)"""
+        sel = set(int(i) for i in sel)
+        if not sel:
+            self.jsel, self.jgroup = None, set()
+        else:
+            if prefer in sel:
+                p = prefer
+            elif self.jsel in sel:
+                p = self.jsel
+            else:
+                tops = [i for i in sel if not any(i in self.below(j) for j in sel if j != i)] or sorted(sel)
+                p = min(tops)
+            self.jsel = p
+            self.jgroup = sel if len(sel) > 1 else set()
+        self.jaxis = None
+        self._seltag_at = None
+        self.request()
+        self._edited()
+
+    def selected(self):
+        return set(self.jgroup) if self.jgroup else ({self.jsel} if self.jsel is not None else set())
+
+    def _box_select(self, x0, y0, x1, y1, how):
+        S, z = self._project(self.model["jpos"].astype(float))
+        lo_x, hi_x, lo_y, hi_y = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+        inside = {i for i, (sx, sy) in enumerate(S)
+                  if lo_x <= sx <= hi_x and lo_y <= sy <= hi_y and -1.0 <= z[i] <= 1.0}
+        cur = self.selected()
+        self._set_selection(cur | inside if how == "add" else cur - inside)
 
     def deselect(self):
         if self.jsel is None and self.jaxis is None and not self.jgroup:
@@ -445,7 +480,7 @@ class Viewport(OpenGLFrame):
         lab = joint_label(n)
         t = lab if lab.replace(" ", "") == n else f"{lab}  ·  {n}"
         if i == self.jsel and len(self.jgroup) > 1:
-            t += f"  (+{len(self.jgroup) - 1} below)"
+            t += f"  (+{len(self.jgroup) - 1})"
         return t
 
     def _show_tip(self, i, x=0, y=0):
@@ -486,6 +521,7 @@ class Viewport(OpenGLFrame):
             self.jgroup = set()
             self.jaxis = None
             self._show_tip(None)
+            self._box = None
         self.configure(cursor="")
         self.request()
         self._changed()
@@ -621,6 +657,21 @@ class Viewport(OpenGLFrame):
                 self._paint_at(e.x, e.y)
                 self.focus_set()
                 return
+        if mode == "rot" and self.edit and self.can_edit and e.state & 0x0005:
+            # Shift: add (click a joint toggles it), Ctrl: remove; dragging draws a selection box
+            how = "remove" if e.state & 0x0004 else "add"
+            i = self._pick(e.x, e.y)
+            if i is not None:
+                cur = self.selected()
+                if how == "remove" or i in cur:
+                    self._set_selection(cur - {i})
+                else:
+                    self._set_selection(cur | {i}, prefer=i)
+                self._show_tip(None)
+            self._box = (e.x, e.y, e.x, e.y, how)
+            self._drag = ("box", e.x, e.y)
+            self.focus_set()
+            return
         if mode == "rot" and self.edit:
             a = self._pick_axis(e.x, e.y)
             if a is not None and self._pick(e.x, e.y, r=7) is None:
@@ -652,6 +703,13 @@ class Viewport(OpenGLFrame):
             self._depth = None
             if self.on_paint:
                 self.on_paint(self)
+            return
+        if self._drag and self._drag[0] == "box":
+            b, self._box, self._drag = self._box, None, None
+            if b and abs(b[2] - b[0]) + abs(b[3] - b[1]) > 4:
+                self._box_select(*b)
+            self.request()
+            self._hover(e)
             return
         was = self._drag and self._drag[0] in ("axis", "ring")
         if self._drag and self._drag[0] in ("joint", "axis", "ring") and self.can_edit:
@@ -753,6 +811,10 @@ class Viewport(OpenGLFrame):
         mode, x0, y0 = self._drag
         dx, dy = e.x - x0, e.y - y0
         self._drag = (mode, e.x, e.y)
+        if mode == "box":
+            self._box = self._box[:2] + (e.x, e.y) + self._box[4:]
+            self.request()
+            return
         if mode == "paint":
             self._brush_at = (e.x, e.y)
             self._paint_at(e.x, e.y)
@@ -974,6 +1036,8 @@ class Viewport(OpenGLFrame):
             self._bones(hd, tl, m["parent"])
         if self.paint and self._brush_at is not None:
             self._brush_circle(w, h)
+        if self._box is not None:
+            self._box_rect(w, h)
 
     # elbows and knees bend around fixed rig axes (as in the test animations):
     # elbow: forearm swings to the front (around Z), knee: shin swings back (around X)
@@ -1297,6 +1361,38 @@ class Viewport(OpenGLFrame):
         idx = keep.astype(np.int32)
         idx[w <= 0] = -1
         return np.array([str(x) for x in m["names"]]), idx, w
+
+    def _box_rect(self, w, h):
+        x0, y0, x1, y1, how = self._box
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glPushMatrix()
+        GL.glLoadIdentity()
+        GL.glOrtho(0, w, h, 0, -1, 1)
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glPushMatrix()
+        GL.glLoadIdentity()
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glDisable(GL.GL_LIGHTING)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        col = (0.45, 0.75, 1.0) if how == "add" else (1.0, 0.45, 0.4)
+        GL.glColor4f(*col, 0.12)
+        GL.glBegin(GL.GL_QUADS)
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            GL.glVertex2f(x, y)
+        GL.glEnd()
+        GL.glLineWidth(1.5)
+        GL.glColor4f(*col, 0.95)
+        GL.glBegin(GL.GL_LINE_LOOP)
+        for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+            GL.glVertex2f(x, y)
+        GL.glEnd()
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_LIGHTING)
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glPopMatrix()
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glPopMatrix()
 
     def _brush_circle(self, w, h):
         x, y = self._brush_at
