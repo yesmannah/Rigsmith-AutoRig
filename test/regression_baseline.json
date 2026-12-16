@@ -1,0 +1,134 @@
+{
+ "archer": {
+  "score": 98.4,
+  "rot": 0
+ },
+ "alien": {
+  "score": 100.0,
+  "rot": 0
+ },
+ "cesiumman": {
+  "score": 97.5,
+  "rot": 0
+ },
+ "brainstem": {
+  "score": 85.8,
+  "rot": 0
+ },
+ "female02": {
+  "score": 85.7,
+  "rot": 0
+ },
+ "elf_dae": {
+  "score": 84.6,
+  "rot": 0
+ },
+ "elf_babylon": {
+  "score": 79.8,
+  "rot": 0
+ },
+ "hvgirl": {
+  "score": 82.2,
+  "rot": 0
+ },
+ "kira": {
+  "score": 88.1,
+  "rot": 90
+ },
+ "male02": {
+  "score": 91.1,
+  "rot": 0
+ },
+ "mixamo_fbx": {
+  "score": 96.3,
+  "rot": 0
+ },
+ "readyplayerme": {
+  "score": 97.9,
+  "rot": 0
+ },
+ "michelle": {
+  "score": 97.9,
+  "rot": 0
+ },
+ "riggedfigure": {
+  "score": 77.2,
+  "rot": 0
+ },
+ "robot_expressive": {
+  "score": 96.8,
+  "rot": 0
+ },
+ "samba": {
+  "score": 97.4,
+  "rot": 0
+ },
+ "seed_san": {
+  "score": 96.7,
+  "rot": 0
+ },
+ "soldier": {
+  "score": 96.8,
+  "rot": 180
+ },
+ "stormtrooper": {
+  "score": 92.9,
+  "rot": 0
+ },
+ "vrm_twist": {
+  "score": 92.5,
+  "rot": 0
+ },
+ "warrior": {
+  "score": 100.0,
+  "rot": 0
+ },
+ "nemetona": {
+  "score": 94.9,
+  "rot": 0
+ },
+ "xbot": {
+  "score": 96.9,
+  "rot": 0
+ },
+ "yeti": {
+  "score": 88.1,
+  "rot": 0
+ },
+ "human_a": {
+  "score": 98.3,
+  "rot": 0
+ },
+ "human_back": {
+  "score": 98.3,
+  "rot": 180
+ },
+ "chibi": {
+  "score": 90.6,
+  "rot": 0
+ },
+ "human_side": {
+  "score": 96.0,
+  "rot": 0
+ },
+ "human_t": {
+  "score": 99.0,
+  "rot": 0
+ },
+ "CesiumMan_nobones": {
+  "score": 97.5,
+  "rot": 0
+ },
+ "Walk_test": {
+  "score": 95.6,
+  "rot": 0
+ },
+ "subject-1_refined": {
+  "score": 99.6,
+  "rot": 0
+ },
+ "Soldier_nobones": {
+  "score": 96.8,
+  "rot": 180
+ }
+}
