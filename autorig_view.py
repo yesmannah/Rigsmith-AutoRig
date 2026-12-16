@@ -788,9 +788,22 @@ class Viewport(OpenGLFrame):
         self.request()
 
     def _wheel(self, e):
-        self.dist *= 0.88 if e.delta > 0 else 1 / 0.88
-        self.dist = max(self.size * 0.05, min(self.size * 20, self.dist))
+        steps = e.delta / 120.0 if e.delta else 0.0
+        if abs(steps) < 1e-6:
+            return "break"
+        steps = max(-5.0, min(5.0, steps))  # high-resolution wheels / touchpads send small or big deltas
+        f = 0.88 ** steps
+        new = self.dist * f
+        lo = self.size * 0.05
+        if new < lo:
+            # closer than the orbit centre allows: move the camera (and the centre) forward instead
+            # of stopping, so zooming in keeps working after panning or orbiting away from the model
+            fwd = self._basis()[2]
+            self.target = self.target + fwd * (self.dist - new)
+            new = lo if self.dist <= lo else max(new, lo)
+        self.dist = min(self.size * 20, new)
         self.request()
+        return "break"
 
     # ------------------------------------------------------------ camera
     def _basis(self):

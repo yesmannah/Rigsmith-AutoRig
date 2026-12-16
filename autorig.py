@@ -198,11 +198,13 @@ def gui(autorun=False):
             pass
 
     # ---------------- shared widgets
-    def button(parent, text, cmd, kind="normal"):
-        pal = {"primary": (C["accent"], C["accent_h"], "#ffffff"),
+    BTN_PAL = {"primary": (C["accent"], C["accent_h"], "#ffffff"),
                "normal": (C["btn"], C["btn_h"], C["text"]),
                "small": (C["btn"], C["btn_h"], C["text"]),
-               "ghost": (C["panel2"], C["btn"], C["text"])}[kind]
+               "ghost": (C["panel2"], C["btn"], C["text"])}
+
+    def button(parent, text, cmd, kind="normal"):
+        pal = list(BTN_PAL[kind])
         pad = (px(8), px(2)) if kind == "small" else (px(14), px(5))
         b = tk.Label(parent, text=text, bg=pal[0], fg=pal[2], font=FB, padx=pad[0], pady=pad[1], cursor="hand2")
         b.enabled = True
@@ -220,10 +222,14 @@ def gui(autorun=False):
         def set_enabled(v):
             b.enabled = v
             paint()
+        def set_kind(k):  # e.g. a step already done turns from blue to grey
+            pal[:] = BTN_PAL[k]
+            paint()
         b.bind("<Enter>", lambda e: paint(True))
         b.bind("<Leave>", lambda e: paint(False))
         b.bind("<ButtonRelease-1>", release)
         b.set_enabled = set_enabled
+        b.set_kind = set_kind
         return b
 
     def entry(parent, var):
@@ -466,7 +472,19 @@ def gui(autorun=False):
         return w is not None and (str(w) == p or str(w).startswith(p + "."))
 
     def on_wheel(e):
-        w = root.winfo_containing(e.x_root, e.y_root)
+        try:
+            w = root.winfo_containing(e.x_root, e.y_root)
+        except (KeyError, tk.TclError):  # pointer over a popup menu / combobox list
+            return
+        # Windows sends the wheel to the widget with keyboard focus: a 3D view under the mouse
+        # gets it anyway (a viewport that had the focus handled it already and stopped it here)
+        av_mod = globals().get("autorig_view")
+        v = w if av_mod is not None else None
+        while v is not None and not isinstance(v, av_mod.Viewport):
+            v = getattr(v, "master", None)
+        if v is not None:
+            v._wheel(e)
+            return
         if is_inside(w, swrap) and dcv.yview() != (0.0, 1.0):
             dcv.yview_scroll(-3 if e.delta > 0 else 3, "units")
     root.bind_all("<MouseWheel>", on_wheel, add="+")
@@ -1302,6 +1320,8 @@ def gui(autorun=False):
         upd_turn_btns()
         has_model = state["base"] is not None or bool(v_input.get().strip())
         b_det.set_enabled(not state["busy"] and has_model)
+        # once the joints are found, the next step (Auto Rig) is the blue one
+        b_det.set_kind("normal" if (state["joints"] or r) else "primary")
         b_run.set_enabled(not state["busy"] and bool(state["joints"] or r))
         b_img.set_enabled(bool(r and r.get("preview") and os.path.isfile(r["preview"])))
         b_anim.set_enabled(bool(r) and vw is not None and state["model"] is not None and "anim" in state["model"])
