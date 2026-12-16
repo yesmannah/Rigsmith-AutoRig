@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+*.blend1
+# generated results (re-create with test/run_regression.py or test/free/run_all.py)
+test/out*/
+test/batch_out/
+test/user/
+test/free/out*/
+test/regress_out/
+samples/rigged/
+build/
+dist/
+*.spec.bak

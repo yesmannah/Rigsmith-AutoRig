@@ -1,0 +1,24 @@
+﻿archer             ok=True score=99.7 4.2s 
+alien              ok=True score=67.7 5.3s 
+cesiumman          ok=True score=98.0 3.0s 
+elf_babylon        ok=True score=99.6 3.6s 
+elf_dae            ok=True score=81.4 4.5s 
+female02           ok=True score=88.4 3.1s 
+kira               ok=False score=None 1.4s import/export failed (import_scene.gltf): Error: Extension EXT_texture_webp is not available on this addon version
+hvgirl             ok=True score=99.3 3.5s 
+male02             ok=True score=90.7 3.2s 
+michelle           ok=True score=98.1 4.1s 
+nemetona           ok=False score=None 1.5s import/export failed (import_scene.gltf): Error: Extension EXT_texture_webp is not available on this addon version
+mixamo_fbx         ok=True score=98.9 4.2s 
+riggedfigure       ok=True score=86.0 3.1s 
+readyplayerme      ok=True score=98.4 3.3s 
+brainstem          ok=True score=89.4 27.0s 
+samba              ok=True score=97.6 3.7s 
+robot_expressive   ok=True score=98.5 4.3s 
+seed_san           ok=False score=None 1.6s could not locate 'footL'. The model must be a humanoid in T-pose or A-pose.
+soldier            ok=True score=85.5 3.0s 
+stormtrooper       ok=True score=97.5 2.6s 
+vrm_twist          ok=True score=94.7 3.1s 
+yeti               ok=False score=None 1.3s Blender 종료 코드 1
+warrior            ok=True score=99.8 3.2s 
+xbot               ok=True score=99.4 3.2s 

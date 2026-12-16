@@ -1,0 +1,1026 @@
+"""
+AutoRig 3D viewport (tkinter + OpenGL)
+
+Reads the .npz written by the engine (autorig_core.py --view) and shows the mesh, bones, weight colours and test animation.
+Coordinates are Blender world coordinates as they are (Z up, front -Y).
+
+Controls: left drag = orbit, right/middle drag = pan, wheel = zoom, F = frame all
+"""
+import math
+import os
+import tkinter as tk
+
+import numpy as np
+
+try:
+    from OpenGL import GL
+    from pyopengltk import OpenGLFrame
+    HAVE_GL = True
+    GL_ERROR = None
+except Exception as e:  # without the libraries the GUI shows install instructions instead
+    HAVE_GL = False
+    GL_ERROR = str(e)
+    OpenGLFrame = object
+
+PALETTE = np.array([
+    [0.90, 0.30, 0.30], [0.95, 0.60, 0.20], [0.95, 0.85, 0.25], [0.55, 0.85, 0.30],
+    [0.25, 0.75, 0.55], [0.25, 0.70, 0.90], [0.35, 0.45, 0.95], [0.65, 0.40, 0.95],
+    [0.90, 0.40, 0.80], [0.85, 0.55, 0.55], [0.60, 0.80, 0.80], [0.80, 0.80, 0.50],
+], np.float32)
+
+# (yaw, pitch, perspective)
+VIEWS = {
+    "persp": (35.0, 18.0, True),
+    "front": (0.0, 0.0, False),
+    "back": (180.0, 0.0, False),
+    "right": (90.0, 0.0, False),
+    "left": (-90.0, 0.0, False),
+    "top": (0.0, 90.0, False),
+    "bottom": (0.0, -90.0, False),
+}
+
+
+def load_view(path):
+    d = np.load(path, allow_pickle=False)
+    m = {k: d[k] for k in d.files}
+    m["V"] = np.ascontiguousarray(m["V"], np.float32)
+    m["T"] = np.ascontiguousarray(m["T"], np.uint32)
+    m["C"] = np.ascontiguousarray(np.clip(m["C"], 0, 1), np.float32)
+    idx = m["idx"].astype(np.int64)
+    w = m["w"].astype(np.float32)
+    nb = len(m["names"]) if "names" in m else 0
+    s = w.sum(1, keepdims=True)
+    static = (s[:, 0] <= 1e-6) | (idx < 0).all(1)
+    w = np.where(s > 1e-6, w / np.maximum(s, 1e-6), 0)
+    idx = np.where(idx < 0, nb, idx)  # nb = identity slot (static vertices)
+    idx[static, 0] = nb
+    w[static] = 0
+    w[static, 0] = 1
+    m["sidx"], m["sw"] = idx, w
+    # weight colours
+    pal = np.vstack([PALETTE[np.arange(max(nb, 1)) % len(PALETTE)], [[0.55, 0.55, 0.55]]])
+    m["WC"] = np.ascontiguousarray(np.einsum("nk,nkc->nc", w, pal[idx]), np.float32)
+    return m
+
+
+def turned(m, R):
+    """copy of an unrigged model rotated by R (3x3) about its bounding-box centre, kept on its
+    floor -- the same transform the engine applies for --turn"""
+    V = m["V"].astype(np.float64)
+    c = 0.5 * (V.min(0) + V.max(0))
+    P = (V - c) @ np.asarray(R, float).T + c
+    P[:, 2] += V[:, 2].min() - P[:, 2].min()
+    out = {k: v for k, v in m.items() if k != "N0"}
+    out["V"] = np.ascontiguousarray(P, np.float32)
+    return out
+
+
+def vertex_normals(V, T):
+    a, b, c = V[T[:, 0]], V[T[:, 1]], V[T[:, 2]]
+    fn = np.cross(b - a, c - a)
+    N = np.zeros_like(V)
+    flat = T.reshape(-1)
+    for k in range(3):
+        rep = np.repeat(fn[:, k], 3)
+        N[:, k] = np.bincount(flat, weights=rep, minlength=len(V))
+    N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
+    return np.ascontiguousarray(N, np.float32)
+
+
+_JOINT_LABEL = {
+    "Hips": "Pelvis", "Spine": "Lower Spine", "Spine1": "Middle Spine", "Spine2": "Chest",
+    "Neck": "Neck", "Head": "Head (skull base)", "HeadTop": "Head Top",
+    "Shoulder": "Collarbone", "Arm": "Shoulder", "ForeArm": "Elbow", "Hand": "Wrist",
+    "HandEnd": "Hand End", "UpLeg": "Hip", "Leg": "Knee", "Foot": "Ankle",
+    "ToeBase": "Toe Base", "ToeEnd": "Toe Tip",
+}
+_KNUCKLE = {1: "base", 2: "middle", 3: "end", 4: "tip"}
+
+
+def joint_label(name):
+    """'LeftForeArm' -> 'Left Elbow', 'RightHandIndex4' -> 'Right Index tip'"""
+    side = ""
+    for s_ in ("Left", "Right"):
+        if name.startswith(s_):
+            side, rest = s_ + " ", name[len(s_):]
+            break
+    else:
+        rest = name
+    if rest.startswith("Hand") and rest[-1:].isdigit() and len(rest) > 5:
+        return f"{side}{rest[4:-1]} {_KNUCKLE.get(int(rest[-1]), rest[-1])}"
+    return side + _JOINT_LABEL.get(rest, rest)
+
+
+class Viewport(OpenGLFrame):
+    def __init__(self, parent, bg=(0.11, 0.11, 0.11), on_change=None, **kw):
+        super().__init__(parent, **kw)
+        self.bgc = bg
+        self.on_change = on_change
+        self.model = None
+        self.frame = 0
+        self.show_mesh = True
+        self.show_bones = True
+        self.show_weights = False
+        self.wire = False
+        self.show_front = True  # blue arrow on the floor pointing to the front (-Y)
+        # joint editing: click a joint dot and drag it (in the plane facing the camera)
+        self.edit = False
+        self.anim_at_zero = False  # frame 0 shows the rest pose unless this is an animation player
+        self.follow = False  # camera moves with the hips (clips with root motion)
+        self.mirror = True       # move the Left/Right partner joint as a mirror image
+        self.jsel = None         # index of the selected joint
+        self.jaxis = None        # axis arrow / ring being dragged / hovered (0 X, 1 Y, 2 Z)
+        self.jgroup = set()      # double-click: the selected joint with all joints below it
+        self.gizmo = "move"      # W: move arrows, E: rotation rings
+        self._jtree = None
+        self._undo, self._redo = [], []  # joint position history (Ctrl+Z / Ctrl+Shift+Z)
+        self._before = None
+        self.on_edit = None      # called with the viewport after a joint moved / was selected
+        self.playing = False
+        self._play_job = None
+        self._pending = False
+        self.view_name = "persp"
+        self.lock_view = False   # Front / Back / ... views: left drag pans instead of orbiting
+        self.yaw, self.pitch, self.persp = VIEWS["persp"]
+        self.target = np.zeros(3)
+        self.dist = 3.0
+        self.size = 1.0
+        self.zmin = 0.0
+        self._posed = None
+        self._drag = None
+        self.bind("<ButtonPress-1>", lambda e: self._press(e, "rot"))
+        self.bind("<Motion>", self._hover, add="+")
+        self.bind("<Leave>", lambda e: self._show_tip(None))
+        # name tags: one follows the mouse over a joint, one stays on the selected joint
+        tag = dict(font=("Segoe UI", 9), bd=0, padx=6, pady=2)
+        self._tip = tk.Label(self, bg="#20232a", fg="#e8e8e8", **tag)
+        self._seltag = tk.Label(self, bg="#5a4d12", fg="#fff3b0", **dict(tag, font=("Segoe UI", 9, "bold")))
+        self._seltag_at = None
+        self._click_at = None
+        self.after(50, self._clip_children)
+        self.bind("<Escape>", lambda e: self.deselect())
+        self.bind("<ButtonPress-2>", lambda e: self._press(e, "pan"))
+        self.bind("<ButtonPress-3>", lambda e: self._press(e, "pan"))
+        for b in (1, 2, 3):
+            self.bind(f"<B{b}-Motion>", self._motion)
+            self.bind(f"<ButtonRelease-{b}>", self._release)
+        self.bind("<MouseWheel>", self._wheel)
+        self.bind("<Enter>", lambda e: self.focus_set())
+        self.bind("<KeyPress-f>", lambda e: self.frame_all())
+        self.bind("<KeyPress-F>", lambda e: self.frame_all())
+        self.bind("<KeyPress-w>", lambda e: self.set_gizmo("move"))
+        self.bind("<KeyPress-e>", lambda e: self.set_gizmo("rotate"))
+        self.bind("<Double-Button-1>", self._double)
+
+    # ------------------------------------------------------------ data
+    def set_model(self, m, keep_camera=False):
+        self.stop()
+        if m is not None and "jpos" in m and "jpos0" not in m:
+            m["jpos"] = np.array(m["jpos"], np.float32)
+            m["jpos0"] = m["jpos"].copy()
+        self.jsel = None
+        self.jgroup = set()
+        self._jtree = None
+        self._undo, self._redo, self._before = [], [], None
+        self.model = m
+        self.frame = 0
+        self._posed = None
+        if m is not None and not keep_camera:
+            self.frame_all()
+        self.request()
+
+    @property
+    def has_rig(self):
+        return self.model is not None and "anim" in self.model
+
+    @property
+    def n_frames(self):
+        return len(self.model["anim"]) if self.has_rig else 0
+
+    def frame_all(self):
+        m = self.model
+        if m is None:
+            return
+        lo, hi = m["V"].min(0), m["V"].max(0)
+        self.target = (lo + hi) / 2
+        self.size = float(np.linalg.norm(hi - lo)) or 1.0
+        self.zmin = float(lo[2])
+        self.dist = self.size * 1.25
+        self.request()
+
+    def set_view(self, name):
+        self.view_name = name
+        self.yaw, self.pitch, self.persp = VIEWS[name]
+        self.request()
+        self._changed()
+
+    # ------------------------------------------------------------ animation
+    def hip_path(self):
+        """hips position per frame of the current clip (world)"""
+        m = self.model
+        if not self.has_rig:
+            return None
+        names = [str(x) for x in m.get("names", [])]
+        i = names.index("Hips") if "Hips" in names else 0
+        A = m["anim"][:, i]
+        return np.einsum("fij,j->fi", A[:, :, :3], m["head"][i]) + A[:, :, 3]
+
+    def travels(self):
+        p = self.hip_path()
+        return p is not None and float(np.linalg.norm((p.max(0) - p.min(0))[:2])) > 0.25 * self.size
+
+    def fit_path(self):
+        """frame the whole clip: the character stays in view while it walks / runs / jumps"""
+        self.frame_all()
+        p = self.hip_path()
+        if p is None or not self.travels():
+            return
+        lo, hi = p.min(0), p.max(0)
+        mid = (lo + hi) / 2
+        self.target = np.array([mid[0], mid[1], self.target[2]], np.float32)
+        span = float(np.linalg.norm((hi - lo)[:2]))
+        self.dist = self.size * 1.2 + span * 0.95
+        self.request()
+
+    def set_frame(self, f):
+        if not self.has_rig:
+            return
+        old = self.frame
+        self.frame = int(f) % self.n_frames
+        if self.follow and self.anim_at_zero:
+            p = self.hip_path()
+            d = p[self.frame] - p[old]
+            self.target = self.target + np.array([d[0], d[1], 0.0], np.float32)
+        self._posed = None
+        self.request()
+        self._changed()
+
+    def play(self, fps=30):
+        if not self.has_rig or self.playing or self.edit:
+            return
+        self.playing = True
+        step = max(1, int(1000 / fps))
+
+        def tick():
+            if not self.playing:
+                return
+            self.set_frame(self.frame + 1)
+            self._play_job = self.after(step, tick)
+        tick()
+        self._changed()
+
+    def stop(self):
+        self.playing = False
+        if self._play_job:
+            try:
+                self.after_cancel(self._play_job)
+            except Exception:
+                pass
+            self._play_job = None
+        self._changed()
+
+    def toggle_play(self):
+        self.stop() if self.playing else self.play()
+
+    def _changed(self):
+        if self.on_change:
+            self.on_change(self)
+
+    def _pose(self):
+        """(vertices, normals, bone heads, bone tails) of the current frame"""
+        if self._posed is not None:
+            return self._posed
+        m = self.model
+        V = m["V"]
+        if self.has_rig and (self.frame > 0 or self.anim_at_zero) and not self.edit:
+            A = m["anim"][self.frame]
+            A = np.concatenate([A, np.eye(4, dtype=np.float32)[None, :3]], 0)
+            Mb = np.einsum("nk,nkij->nij", m["sw"], A[m["sidx"]])
+            P = np.einsum("nij,nj->ni", Mb[:, :, :3], V) + Mb[:, :, 3]
+            P = np.ascontiguousarray(P, np.float32)
+            hd = np.einsum("bij,bj->bi", A[:-1, :, :3], m["head"]) + A[:-1, :, 3]
+            tl = np.einsum("bij,bj->bi", A[:-1, :, :3], m["tail"]) + A[:-1, :, 3]
+        else:
+            P = V
+            hd, tl = m.get("head"), m.get("tail")
+            if "jpos" in m:  # rest pose: bones follow the (possibly edited) joints
+                hd, tl = hd.copy(), tl.copy()
+                bh, bt = m["bhj"], m["btj"]
+                hd[bh >= 0] = m["jpos"][bh[bh >= 0]]
+                tl[bt >= 0] = m["jpos"][bt[bt >= 0]]
+        if "N0" not in m:
+            m["N0"] = vertex_normals(V, m["T"])
+        N = m["N0"] if P is V else vertex_normals(P, m["T"])
+        self._posed = (P, N, hd, tl)
+        return self._posed
+
+    # ------------------------------------------------------------ input
+    @property
+    def can_edit(self):
+        return self.model is not None and "jpos" in self.model
+
+    @property
+    def joints_changed(self):
+        return self.can_edit and not np.allclose(self.model["jpos"], self.model["jpos0"])
+
+    def _clip_children(self):
+        """Windows: keep OpenGL from painting over the name tags (child windows)"""
+        if os.name != "nt":
+            return
+        try:
+            import ctypes
+            u = ctypes.windll.user32
+            for h in {self.winfo_id(), u.GetParent(self.winfo_id())}:
+                if h:
+                    u.SetWindowLongW(h, -16, u.GetWindowLongW(h, -16) | 0x02000000)  # WS_CLIPCHILDREN
+            for lbl in (self._tip, self._seltag):
+                lbl.update_idletasks()
+                h = lbl.winfo_id()
+                u.SetWindowLongW(h, -16, u.GetWindowLongW(h, -16) | 0x04000000)  # WS_CLIPSIBLINGS
+        except Exception:
+            pass
+
+    def set_gizmo(self, mode):
+        if mode != self.gizmo:
+            self.gizmo = mode
+            self.jaxis = None
+            self.request()
+            self._edited()
+
+    def children_of(self):
+        """joint index -> joint indices directly below it (from the bones)"""
+        if self._jtree is None:
+            m = self.model
+            bh, bt, par = m["bhj"], m["btj"], m["parent"]
+            up = {}
+
+            def above(a, b):  # is b above a (or a itself)?
+                while a is not None:
+                    if a == b:
+                        return True
+                    a = up.get(a)
+                return False
+            for b in range(len(bh)):
+                h, t = int(bh[b]), int(bt[b])
+                if h >= 0 and t >= 0 and t != h and t not in up and not above(h, t):
+                    up[t] = h
+            for b in range(len(bh)):
+                h, pb = int(bh[b]), int(par[b])
+                if h < 0 or h in up or pb < 0:
+                    continue
+                q = int(bt[pb]) if int(bt[pb]) >= 0 and int(bt[pb]) != h else int(bh[pb])
+                if q >= 0 and q != h and not above(q, h):
+                    up[h] = q
+            kids = {}
+            for c, p_ in up.items():
+                kids.setdefault(p_, []).append(c)
+            self._jtree = kids
+        return self._jtree
+
+    def below(self, i):
+        kids, out, todo = self.children_of(), set(), [i]
+        while todo:
+            for c in kids.get(todo.pop(), []):
+                if c not in out:
+                    out.add(c)
+                    todo.append(c)
+        out.discard(i)
+        return out
+
+    def _double(self, e):
+        if not (self.edit and self.can_edit):
+            return
+        i = self._pick(e.x, e.y)
+        if i is None:
+            return
+        self.jsel = i
+        self.jgroup = {i} | self.below(i)
+        self._drag = None
+        self._seltag_at = None
+        self.request()
+        self._edited()
+
+    def deselect(self):
+        if self.jsel is None and self.jaxis is None and not self.jgroup:
+            return
+        self.jsel = None
+        self.jgroup = set()
+        self.jaxis = None
+        self.request()
+        self._edited()
+
+    def _tag_text(self, i):
+        n = str(self.model["jnames"][i])
+        lab = joint_label(n)
+        t = lab if lab.replace(" ", "") == n else f"{lab}  ·  {n}"
+        if i == self.jsel and len(self.jgroup) > 1:
+            t += f"  (+{len(self.jgroup) - 1} below)"
+        return t
+
+    def _show_tip(self, i, x=0, y=0):
+        if i is None or i == self.jsel:
+            self._tip.place_forget()
+            return
+        self._tip.configure(text=self._tag_text(i))
+        self._tip.place(x=x + 14, y=y + 12)
+        self._tip.lift()
+
+    def _place_seltag(self):
+        """keep the selected joint's name next to it (called after each redraw)"""
+        if not (self.edit and self.can_edit) or self.jsel is None:
+            if self._seltag_at is not None:
+                self._seltag.place_forget()
+                self._seltag_at = None
+            return
+        S, _ = self._project(self.model["jpos"][self.jsel][None].astype(float))
+        at = (int(S[0][0]) + 12, int(S[0][1]) - 30, self.jsel, len(self.jgroup))
+        if at != self._seltag_at:
+            self._seltag.configure(text=self._tag_text(self.jsel))
+            self._seltag.place(x=at[0], y=at[1])
+            self._seltag.lift()
+            self._seltag_at = at
+
+    def joint_name(self, i=None):
+        i = self.jsel if i is None else i
+        return None if i is None or not self.can_edit else str(self.model["jnames"][i])
+
+    def set_edit(self, on):
+        self.edit = bool(on) and self.can_edit
+        if self.edit:
+            self.stop()
+            self.set_frame(0)
+            self.show_bones = True
+        else:
+            self.jsel = None
+            self.jgroup = set()
+            self.jaxis = None
+            self._show_tip(None)
+        self.configure(cursor="")
+        self.request()
+        self._changed()
+
+    def _record(self, before):
+        """one undo step: the joint positions before a change"""
+        if before is not None and not np.allclose(before, self.model["jpos"]):
+            self._undo.append(before)
+            del self._undo[:-200]
+            self._redo.clear()
+
+    def _restore(self, src, dst):
+        if not (self.edit and self.can_edit and src):
+            return False
+        dst.append(self.model["jpos"].copy())
+        self.model["jpos"][:] = src.pop()
+        self._posed = None
+        self.request()
+        self._edited()
+        return True
+
+    def undo(self):
+        return self._restore(self._undo, self._redo)
+
+    def redo(self):
+        return self._restore(self._redo, self._undo)
+
+    @property
+    def can_undo(self):
+        return bool(self._undo)
+
+    @property
+    def can_redo(self):
+        return bool(self._redo)
+
+    def reset_joints(self):
+        if self.can_edit:
+            before = self.model["jpos"].copy()
+            self.model["jpos"][:] = self.model["jpos0"]
+            self._record(before)
+            self._posed = None
+            self.request()
+            self._edited()
+
+    def _edited(self):
+        if self.on_edit:
+            self.on_edit(self)
+
+    def _project(self, pts):
+        """world points -> (screen x, y), depth"""
+        P, Vm = self._matrices()
+        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        X = np.c_[pts, np.ones(len(pts))] @ (P @ Vm).T
+        X = X[:, :3] / X[:, 3:4]
+        return np.c_[(X[:, 0] + 1) * w / 2, (1 - X[:, 1]) * h / 2], X[:, 2]
+
+    def _pick(self, x, y, r=12):
+        if not (self.edit and self.can_edit):
+            return None
+        S, _ = self._project(self.model["jpos"])
+        d = np.hypot(S[:, 0] - x, S[:, 1] - y)
+        i = int(np.argmin(d))
+        return i if d[i] <= r else None
+
+    def _gizmo_len(self):
+        return 0.09 * self.size
+
+    def _ring(self, a, n=64):
+        """rotation ring around world axis a, centred on the selected joint"""
+        p = self.model["jpos"][self.jsel].astype(float)
+        R = self._gizmo_len() * 0.85
+        u, v = np.eye(3)[(a + 1) % 3], np.eye(3)[(a + 2) % 3]
+        t = np.linspace(0, 2 * np.pi, n, endpoint=False)
+        return p + R * (np.cos(t)[:, None] * u + np.sin(t)[:, None] * v)
+
+    def _pick_ring(self, x, y, r=9):
+        best, bd = None, r
+        for a in range(3):
+            S, _ = self._project(self._ring(a))
+            S2 = np.roll(S, -1, 0)
+            d = S2 - S
+            n2 = np.maximum((d * d).sum(1), 1e-9)
+            t = np.clip(((np.array([x, y]) - S) * d).sum(1) / n2, 0, 1)
+            dist = float(np.min(np.hypot(*(S + t[:, None] * d - (x, y)).T)))
+            dist += 3.0 * (1.0 - abs(float(np.eye(3)[a] @ self._basis()[2])))  # where rings cross, prefer the open one
+            if dist < bd:
+                best, bd = a, dist
+        return best
+
+    def _pick_axis(self, x, y, r=8):
+        """axis arrow (W) or rotation ring (E) of the selected joint under the mouse"""
+        if not (self.edit and self.can_edit) or self.jsel is None:
+            return None
+        if self.gizmo == "rotate":
+            return self._pick_ring(x, y)
+        p = self.model["jpos"][self.jsel].astype(float)
+        L = self._gizmo_len()
+        S, _ = self._project(np.vstack([p, p + np.eye(3) * L]))
+        best, bd = None, r
+        for a in range(3):
+            s0, s1 = S[0], S[1 + a]
+            d = s1 - s0
+            n2 = float(d @ d)
+            if n2 < 16:  # arrow points at the camera: not draggable in this view
+                continue
+            t = np.clip(((np.array([x, y]) - s0) @ d) / n2, 0.25, 1.1)
+            dist = float(np.hypot(*(s0 + t * d - (x, y))))
+            if dist < bd:
+                best, bd = a, dist
+        return best
+
+    def _press(self, e, mode):
+        if mode == "rot" and self.edit:
+            a = self._pick_axis(e.x, e.y)
+            if a is not None and self._pick(e.x, e.y, r=7) is None:
+                self.jaxis = a
+                self._before = self.model["jpos"].copy()
+                self._drag = ("ring" if self.gizmo == "rotate" else "axis", e.x, e.y)
+                self.focus_set()
+                self.request()
+                return
+            i = self._pick(e.x, e.y)
+            if i is not None:
+                if i not in self.jgroup:
+                    self.jgroup = set()
+                self.jsel = i
+                self._before = self.model["jpos"].copy()
+                self._drag = ("joint", e.x, e.y)
+                self._show_tip(None)
+                self.focus_set()
+                self.request()
+                self._edited()
+                return
+            self._click_at = (e.x, e.y)  # empty spot: a click (not an orbit drag) deselects
+        self._drag = (mode, e.x, e.y)
+        self.focus_set()
+
+    def _release(self, e):
+        was = self._drag and self._drag[0] in ("axis", "ring")
+        if self._drag and self._drag[0] in ("joint", "axis", "ring") and self.can_edit:
+            self._record(self._before)
+            self._before = None
+            self._edited()
+        self._drag = None
+        c, self._click_at = self._click_at, None
+        if c is not None and self.edit and abs(e.x - c[0]) + abs(e.y - c[1]) <= 4:
+            self.deselect()
+        if was or self.edit:
+            self._hover(e)
+
+    def _hover(self, e):
+        if self.edit and not self._drag:
+            a = self._pick_axis(e.x, e.y)
+            if a is not None and self._pick(e.x, e.y, r=7) is not None:
+                a = None
+            if a != self.jaxis:
+                self.jaxis = a
+                self.request()
+            i = self._pick(e.x, e.y)
+            self.configure(cursor="hand2" if a is not None else ("fleur" if i is not None else ""))
+            self._show_tip(i if a is None else None, e.x, e.y)
+
+    def _move_axis(self, dx, dy):
+        """move the selected joint along one world axis by the mouse motion along its arrow"""
+        p = self.model["jpos"][self.jsel].astype(float)
+        L = self._gizmo_len()
+        ax = np.eye(3)[self.jaxis]
+        S, _ = self._project(np.vstack([p, p + ax * L]))
+        d = S[1] - S[0]
+        n = float(np.hypot(*d))
+        if n < 4:
+            return
+        self._set_joint(p + ax * (float(np.dot((dx, dy), d / n)) / n * L))
+
+    def _move_joint(self, dx, dy):
+        m = self.model
+        i = self.jsel
+        p = m["jpos"][i].astype(float)
+        r, u, f = self._basis()
+        h = max(self.winfo_height(), 1)
+        if self.persp:
+            eye = self.target - f * self.dist
+            depth = max(float((p - eye) @ f), self.size * 0.01)
+        else:
+            depth = self.dist
+        k = 2 * depth * math.tan(math.radians(20)) / h
+        self._set_joint(p + (r * dx - u * dy) * k)
+
+    def _set_joint(self, p):
+        """move the selected joint (and the joints selected with it) to p"""
+        m = self.model
+        i = self.jsel
+        d = np.asarray(p, float) - m["jpos"][i]
+        moved = (self.jgroup | {i}) if self.jgroup else {i}
+        for k in moved:
+            m["jpos"][k] = m["jpos"][k] + d
+        self._mirror(moved)
+
+    def _rotate(self, ang):
+        """turn the joints below the selected one about it (axis self.jaxis, radians)"""
+        m = self.model
+        i = self.jsel
+        moved = (self.below(i) | self.jgroup) - {i}
+        if not moved:
+            return
+        k = np.eye(3)[self.jaxis]
+        K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+        R = np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
+        c = m["jpos"][i].astype(float)
+        idx = sorted(moved)
+        m["jpos"][idx] = (m["jpos"][idx] - c) @ R.T + c
+        self._mirror(set(idx))
+
+    def _mirror(self, moved):
+        m = self.model
+        if self.mirror:
+            names = [str(n) for n in m["jnames"]]
+            pos = {n: j for j, n in enumerate(names)}
+            cx = float(m["jpos"][pos["Hips"]][0]) if "Hips" in pos else 0.0
+            for j in moved:
+                name = names[j]
+                if name[:4] not in ("Left", "Righ"):
+                    continue
+                o = pos.get(("Right" + name[4:]) if name.startswith("Left") else ("Left" + name[5:]))
+                if o is not None and o not in moved:
+                    q = m["jpos"][j]
+                    m["jpos"][o] = (2 * cx - q[0], q[1], q[2])
+        self._posed = None
+
+    def _motion(self, e):
+        if not self._drag:
+            return
+        mode, x0, y0 = self._drag
+        dx, dy = e.x - x0, e.y - y0
+        self._drag = (mode, e.x, e.y)
+        if mode == "ring":
+            S, _ = self._project(self.model["jpos"][self.jsel][None].astype(float))
+            cx_, cy_ = S[0]
+            d = math.atan2(e.y - cy_, e.x - cx_) - math.atan2(y0 - cy_, x0 - cx_)
+            d = (d + math.pi) % (2 * math.pi) - math.pi
+            toward = float(np.eye(3)[self.jaxis] @ self._basis()[2]) < 0  # axis points at the viewer
+            self._rotate(-d if toward else d)
+            self.request()
+            self._edited()
+            return
+        if mode in ("joint", "axis"):
+            (self._move_joint if mode == "joint" else self._move_axis)(dx, dy)
+            self.request()
+            self._edited()
+            return
+        if mode == "rot" and self.lock_view and self.view_name not in ("persp", "free"):
+            mode = "pan"  # locked side view: never turn away from it
+        if mode == "rot":
+            self.yaw -= dx * 0.4
+            self.pitch = max(-90.0, min(90.0, self.pitch + dy * 0.4))
+            if self.view_name != "persp" and not self.persp:
+                self.view_name = "free"
+                self._changed()
+        else:
+            h = max(self.winfo_height(), 1)
+            k = 2 * self.dist * math.tan(math.radians(20)) / h
+            R = self._basis()
+            self.target -= (R[0] * dx - R[1] * dy) * k
+        self.request()
+
+    def _wheel(self, e):
+        self.dist *= 0.88 if e.delta > 0 else 1 / 0.88
+        self.dist = max(self.size * 0.05, min(self.size * 20, self.dist))
+        self.request()
+
+    # ------------------------------------------------------------ camera
+    def _basis(self):
+        y, p = math.radians(self.yaw), math.radians(self.pitch)
+        fwd = -np.array([math.cos(p) * math.sin(y), -math.cos(p) * math.cos(y), math.sin(p)])  # eye -> target
+        up = np.array([-math.sin(p) * math.sin(y), math.sin(p) * math.cos(y), math.cos(p)])
+        right = np.cross(fwd, up)
+        return right, up, fwd
+
+    def _matrices(self):
+        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        asp = w / h
+        r, u, f = self._basis()
+        eye = self.target - f * self.dist
+        V = np.eye(4)
+        V[0, :3], V[1, :3], V[2, :3] = r, u, -f
+        V[:3, 3] = -V[:3, :3] @ eye
+        near, far = self.size * 0.01, self.dist + self.size * 4
+        t = math.tan(math.radians(20))
+        if self.persp:
+            P = np.zeros((4, 4))
+            P[0, 0], P[1, 1] = 1 / (t * asp), 1 / t
+            P[2, 2], P[2, 3] = -(far + near) / (far - near), -2 * far * near / (far - near)
+            P[3, 2] = -1
+        else:
+            hh = self.dist * t
+            near, far = -self.size * 4, self.dist + self.size * 4
+            P = np.eye(4)
+            P[0, 0], P[1, 1] = 1 / (hh * asp), 1 / hh
+            P[2, 2], P[2, 3] = -2 / (far - near), -(far + near) / (far - near)
+        return P, V
+
+    # ------------------------------------------------------------ GL
+    def request(self):
+        if not self._pending:
+            self._pending = True
+            self.after_idle(self._redraw_now)
+
+    def _redraw_now(self):
+        self._pending = False
+        if self.context_created and self.winfo_ismapped():
+            try:
+                self.tkMakeCurrent()
+                self.redraw()
+                self.tkSwapBuffers()
+            except Exception:
+                pass
+
+    def tkResize(self, evt):
+        self.width, self.height = evt.width, evt.height
+        if self.context_created and self.winfo_ismapped():
+            self.tkMakeCurrent()
+            GL.glViewport(0, 0, self.width, self.height)
+        self.request()
+
+    def initgl(self):
+        GL.glClearColor(*self.bgc, 1.0)
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_LIGHTING)
+        GL.glEnable(GL.GL_LIGHT0)
+        GL.glEnable(GL.GL_LIGHT1)
+        GL.glEnable(GL.GL_NORMALIZE)
+        GL.glLightModeli(GL.GL_LIGHT_MODEL_TWO_SIDE, GL.GL_TRUE)
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_DIFFUSE, (0.85, 0.85, 0.85, 1))
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_AMBIENT, (0.25, 0.25, 0.27, 1))
+        GL.glLightfv(GL.GL_LIGHT1, GL.GL_DIFFUSE, (0.30, 0.32, 0.38, 1))
+        GL.glEnable(GL.GL_COLOR_MATERIAL)
+        GL.glColorMaterial(GL.GL_FRONT_AND_BACK, GL.GL_AMBIENT_AND_DIFFUSE)
+        GL.glShadeModel(GL.GL_SMOOTH)
+        GL.glEnable(GL.GL_LINE_SMOOTH)
+        GL.glEnable(GL.GL_POINT_SMOOTH)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        GL.glViewport(0, 0, w, h)
+
+    def _grid(self):
+        GL.glDisable(GL.GL_LIGHTING)
+        s = max(self.size, self.dist * 0.75)  # reaches the whole path when zoomed out
+        step = 10 ** math.floor(math.log10(max(self.size / 4, 1e-9)))
+        n = int(math.ceil(s * 1.2 / step))
+        cx, cy = round(self.target[0] / step) * step, round(self.target[1] / step) * step
+        z = self.zmin
+        GL.glLineWidth(1.0)
+        GL.glBegin(GL.GL_LINES)
+        for i in range(-n, n + 1):
+            a = 0.35 if i == 0 else 0.18
+            GL.glColor4f(0.5, 0.5, 0.5, a)
+            GL.glVertex3f(cx + i * step, cy - n * step, z)
+            GL.glVertex3f(cx + i * step, cy + n * step, z)
+            GL.glVertex3f(cx - n * step, cy + i * step, z)
+            GL.glVertex3f(cx + n * step, cy + i * step, z)
+        GL.glEnd()
+        # world axes at the origin of the grid: X red, Y green
+        GL.glLineWidth(2.0)
+        GL.glBegin(GL.GL_LINES)
+        GL.glColor4f(0.85, 0.3, 0.3, 0.8)
+        GL.glVertex3f(cx - n * step, 0, z)
+        GL.glVertex3f(cx + n * step, 0, z)
+        GL.glColor4f(0.45, 0.75, 0.3, 0.8)
+        GL.glVertex3f(0, cy - n * step, z)
+        GL.glVertex3f(0, cy + n * step, z)
+        GL.glEnd()
+        if self.show_front and self.model is not None:
+            # front arrow on the floor: characters should face -Y
+            lo, hi = self.model["V"].min(0), self.model["V"].max(0)
+            # from under the body to just in front of the feet, so it stays in frame in every view
+            x, y0 = float(lo[0] + hi[0]) / 2, float(lo[1] + hi[1]) / 2
+            L, wd = y0 - float(lo[1]) + 0.05 * s, 0.035 * s
+            GL.glColor4f(0.25, 0.6, 1.0, 0.9)
+            GL.glLineWidth(3.0)
+            GL.glBegin(GL.GL_LINES)
+            GL.glVertex3f(x, y0, z)
+            GL.glVertex3f(x, y0 - L, z)
+            GL.glEnd()
+            GL.glBegin(GL.GL_TRIANGLES)
+            GL.glVertex3f(x, y0 - L - 1.6 * wd, z)
+            GL.glVertex3f(x - wd, y0 - L, z)
+            GL.glVertex3f(x + wd, y0 - L, z)
+            GL.glEnd()
+        GL.glEnable(GL.GL_LIGHTING)
+
+    def redraw(self):
+        self._redraw()
+        try:
+            self._place_seltag()
+        except Exception:
+            pass
+
+    def _redraw(self):
+        w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+        GL.glViewport(0, 0, w, h)
+        GL.glClearColor(*self.bgc, 1.0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        if self.model is None:
+            return
+        P, Vm = self._matrices()
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glLoadMatrixf(P.T.astype(np.float32))
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glLoadIdentity()
+        # lights fixed to the camera
+        GL.glLightfv(GL.GL_LIGHT0, GL.GL_POSITION, (0.4, 0.6, 1.0, 0.0))
+        GL.glLightfv(GL.GL_LIGHT1, GL.GL_POSITION, (-0.6, -0.3, -0.4, 0.0))
+        GL.glLoadMatrixf(Vm.T.astype(np.float32))
+        self._grid()
+        m = self.model
+        Pv, N, hd, tl = self._pose()
+        if self.show_mesh:
+            col = m["WC"] if (self.show_weights and "WC" in m and self.has_rig) else m["C"]
+            GL.glEnableClientState(GL.GL_VERTEX_ARRAY)
+            GL.glEnableClientState(GL.GL_NORMAL_ARRAY)
+            GL.glEnableClientState(GL.GL_COLOR_ARRAY)
+            GL.glVertexPointer(3, GL.GL_FLOAT, 0, Pv)
+            GL.glNormalPointer(GL.GL_FLOAT, 0, N)
+            GL.glColorPointer(3, GL.GL_FLOAT, 0, col)
+            GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_LINE if self.wire else GL.GL_FILL)
+            if not self.wire:
+                GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+                GL.glPolygonOffset(1.0, 1.0)
+            GL.glDrawElements(GL.GL_TRIANGLES, m["T"].size, GL.GL_UNSIGNED_INT, m["T"])
+            GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+            GL.glPolygonMode(GL.GL_FRONT_AND_BACK, GL.GL_FILL)
+            GL.glDisableClientState(GL.GL_COLOR_ARRAY)
+            GL.glDisableClientState(GL.GL_NORMAL_ARRAY)
+            GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
+        if self.show_bones and hd is not None:
+            self._bones(hd, tl, m["parent"])
+
+    # elbows and knees bend around fixed rig axes (as in the test animations):
+    # elbow: forearm swings to the front (around Z), knee: shin swings back (around X)
+    BENDS = (("ForeArm", "Hand", 2, -1.0), ("Leg", "Foot", 0, 1.0))
+
+    def _bend_hints(self, J):
+        names = [str(n) for n in self.model["jnames"]]
+        pos = {n: i for i, n in enumerate(names)}
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        heads = []
+        for side, sg in (("Left", 1.0), ("Right", -1.0)):
+            for j, c, a, sign in self.BENDS:
+                if side + j not in pos or side + c not in pos:
+                    continue
+                p = J[pos[side + j]].astype(float)
+                v = J[pos[side + c]].astype(float) - p
+                ang = math.radians(70) * sign * (sg if a == 2 else 1.0)
+                k = np.eye(3)[a]
+                K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+                rot = lambda t: np.eye(3) + math.sin(t) * K + (1 - math.cos(t)) * K @ K
+                vb = rot(ang) @ v
+                GL.glLineWidth(4.0)
+                GL.glColor4f(1.0, 0.35, 0.85, 0.45)
+                GL.glBegin(GL.GL_LINES)  # the bent forearm / shin, see-through
+                GL.glVertex3f(*p)
+                GL.glVertex3f(*(p + vb))
+                GL.glEnd()
+                arc = [p + rot(ang * t) @ v * 0.55 for t in np.linspace(0.08, 0.92, 12)]
+                GL.glLineWidth(3.0)
+                GL.glColor4f(1.0, 0.35, 0.85, 1.0)
+                GL.glBegin(GL.GL_LINE_STRIP)
+                for q in arc:
+                    GL.glVertex3f(*q)
+                GL.glEnd()
+                heads.append((arc[-2], arc[-1]))
+        f = self._basis()[2]
+        for a0, a1 in heads:  # arrow heads at the end of the arcs
+            d = a1 - a0
+            n = np.linalg.norm(d)
+            if n < 1e-9:
+                continue
+            d /= n
+            side = np.cross(d, f)
+            if np.linalg.norm(side) < 1e-6:
+                continue
+            side = side / np.linalg.norm(side) * self.size * 0.016
+            L = self.size * 0.04
+            GL.glBegin(GL.GL_TRIANGLES)
+            GL.glVertex3f(*(a1 + d * L * 0.4))
+            GL.glVertex3f(*(a1 - d * L * 0.6 + side))
+            GL.glVertex3f(*(a1 - d * L * 0.6 - side))
+            GL.glEnd()
+
+    def _bones(self, hd, tl, parent):
+        GL.glDisable(GL.GL_LIGHTING)
+        GL.glDisable(GL.GL_DEPTH_TEST)  # X-ray: bones are always visible
+        GL.glLineWidth(3.0)
+        GL.glBegin(GL.GL_LINES)
+        for i in range(len(hd)):
+            GL.glColor4f(0.98, 0.78, 0.28, 0.95)
+            GL.glVertex3f(*hd[i])
+            GL.glColor4f(0.98, 0.55, 0.18, 0.95)
+            GL.glVertex3f(*tl[i])
+        GL.glEnd()
+        if self.edit and self.can_edit:
+            J = self.model["jpos"]
+            self._bend_hints(J)
+            GL.glPointSize(11.0)
+            GL.glBegin(GL.GL_POINTS)
+            GL.glColor4f(0.35, 0.75, 1.0, 1.0)
+            for i, p in enumerate(J):
+                if i != self.jsel and i not in self.jgroup:
+                    GL.glVertex3f(*p)
+            GL.glColor4f(1.0, 0.7, 0.25, 1.0)
+            for i in self.jgroup:
+                if i != self.jsel:
+                    GL.glVertex3f(*J[i])
+            GL.glEnd()
+            if self.jsel is not None:
+                p = J[self.jsel].astype(float)
+                L = self._gizmo_len()
+                cols = ((0.95, 0.3, 0.3), (0.4, 0.85, 0.35), (0.35, 0.55, 1.0))
+                r, u, f = self._basis()
+                for a in (range(3) if self.gizmo == "rotate" else ()):
+                    c = (1.0, 0.92, 0.2) if a == self.jaxis else cols[a]
+                    GL.glLineWidth(4.5 if a == self.jaxis else 2.5)
+                    GL.glColor4f(*c, 1.0)
+                    GL.glBegin(GL.GL_LINE_LOOP)
+                    for q in self._ring(a):
+                        GL.glVertex3f(*q)
+                    GL.glEnd()
+                for a in (range(3) if self.gizmo != "rotate" else ()):
+                    c = (1.0, 0.92, 0.2) if a == self.jaxis else cols[a]
+                    ax = np.eye(3)[a]
+                    tip = p + ax * L
+                    GL.glLineWidth(5.0 if a == self.jaxis else 3.0)
+                    GL.glColor4f(*c, 1.0)
+                    GL.glBegin(GL.GL_LINES)
+                    GL.glVertex3f(*p)
+                    GL.glVertex3f(*(p + ax * L * 0.78))
+                    GL.glEnd()
+                    # arrow head: a flat triangle turned towards the camera
+                    side = np.cross(ax, f)
+                    if np.linalg.norm(side) < 1e-6:
+                        side = r
+                    side = side / np.linalg.norm(side) * L * 0.09
+                    base = p + ax * L * 0.72
+                    GL.glBegin(GL.GL_TRIANGLES)
+                    GL.glVertex3f(*tip)
+                    GL.glVertex3f(*(base + side))
+                    GL.glVertex3f(*(base - side))
+                    GL.glEnd()
+                GL.glPointSize(16.0)
+                GL.glBegin(GL.GL_POINTS)
+                GL.glColor4f(1.0, 0.92, 0.2, 1.0)
+                GL.glVertex3f(*p)
+                GL.glEnd()
+            GL.glEnable(GL.GL_DEPTH_TEST)
+            GL.glEnable(GL.GL_LIGHTING)
+            return
+        has_child = set(int(p) for p in parent if p >= 0)
+        GL.glPointSize(8.0)
+        GL.glBegin(GL.GL_POINTS)
+        GL.glColor4f(0.35, 0.75, 1.0, 1.0)
+        for i in range(len(hd)):
+            GL.glVertex3f(*hd[i])
+            if i not in has_child:
+                GL.glVertex3f(*tl[i])
+        GL.glEnd()
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_LIGHTING)
