@@ -29,7 +29,7 @@ STAGE_KO = {
 }
 SKIN_CHOICES = [
     ("voxel", "Voxel geodesic (recommended, robust on messy meshes)"),
-    ("heat", "Blender Bone Heat (smoother on clean meshes)"),
+    ("heat", "Bone Heat (smoother on clean meshes)"),
     ("auto", "Auto (Bone Heat, voxel where it fails)"),
 ]
 
@@ -130,7 +130,7 @@ def run_job(cmd, on_line, proc_holder=None):
         on_line(line)
     code = proc.wait()
     if code != 0 and err is None:
-        err = f"Blender exit code {code}"
+        err = f"engine exit code {code}"
     return (done is not None and err is None), done, err
 
 
@@ -164,7 +164,7 @@ def cli(argv):
 
     blender = a.blender or find_blender()
     if not blender:
-        print("Blender not found. Give its path with --blender.")
+        print("Rigging engine not found. Give its path with --blender.")
         return 2
     files = []
     for i in a.inputs:

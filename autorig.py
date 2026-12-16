@@ -588,7 +588,7 @@ def gui(autorun=False):
             v_out.set(p)
 
     def browse_blender():
-        p = filedialog.askopenfilename(title="Blender executable", filetypes=[("Blender", "blender*"), ("All files", "*.*")])
+        p = filedialog.askopenfilename(title="Engine executable", filetypes=[("Programs", "*.exe"), ("All files", "*.*")])
         if p:
             v_blender.set(p)
 
@@ -684,20 +684,20 @@ def gui(autorun=False):
 
     # engine
     c_eng = category("Engine")
-    file_value(prop(c_eng, "Blender Path", "The Blender executable used in the background (3.3 or newer).",
-              "blender.exe that does the rigging in the background (version 3.3 or newer)."), v_blender, browse_blender)
+    file_value(prop(c_eng, "Engine Path", "The engine program used in the background.",
+              "The program that does the rigging in the background. Found automatically; change it only if needed."),
+               v_blender, browse_blender)
     apply_filter()
     upd_ph()
 
     def upd_engine(*_):
         b = v_blender.get().strip()
         if b and os.path.isfile(b):
-            mv = re.findall(r"(\d+\.\d+)", b)
-            eng_txt.configure(text=f"Blender {mv[-1]}" if mv else "Blender", fg=C["text"])
-            eng_dot.configure(fg=C["ok"])
+            eng_txt.configure(text="", fg=C["text"])
+            eng_dot.configure(text="")
         else:
-            eng_txt.configure(text="No Blender", fg=C["err"])
-            eng_dot.configure(fg=C["err"])
+            eng_txt.configure(text="Engine not found", fg=C["err"])
+            eng_dot.configure(text="●", fg=C["err"])
     v_blender.trace_add("write", upd_engine)
     upd_engine()
 
@@ -1309,7 +1309,7 @@ def gui(autorun=False):
     def check_blender():
         b = v_blender.get().strip()
         if not b or not os.path.isfile(b):
-            messagebox.showerror("No Blender", "The Blender executable was not found.\nInstall Blender (3.3 or newer) from blender.org, then set its path under 'Engine'.")
+            messagebox.showerror("Engine not found", "The rigging engine was not found.\nSet its path under 'Engine'.")
             return None
         return b
 
@@ -1484,7 +1484,7 @@ def gui(autorun=False):
         tk.Label(body, text="File formats", bg=C["bg"], fg=C["text"], font=F).pack(anchor="w")
         fmts = (("fbx", "FBX", "Unity / Unreal / Maya / most 3D tools", v_fbx),
                 ("glb", "GLB", "web, three.js, Godot, general glTF viewers", v_glb),
-                ("blend", "BLEND", "Blender source file, to keep editing in Blender", v_blend))
+                ("blend", "BLEND", "Editable source file (.blend), to keep working on the rig", v_blend))
         for key, name, what, var in fmts:
             row = tk.Frame(body, bg=C["bg"])
             row.pack(fill="x", pady=px(2))
@@ -2025,9 +2025,9 @@ def gui(autorun=False):
                     elif val.startswith("@@ERROR"):
                         log(val[8:], "err")
                     elif val.startswith("[AutoRig"):
-                        log(val, "raw", "LogBlender")
+                        log(val, "raw", "LogEngine")
                     elif val.startswith("Traceback") or val.startswith("  File"):
-                        log(val, "err", "LogBlender")
+                        log(val, "err", "LogEngine")
                 else:
                     ok, done, err, on_ok = val
                     set_busy(False)
@@ -2090,9 +2090,9 @@ def gui(autorun=False):
     dark_titlebar(root)
     poll()
     if not v_blender.get():
-        log("Blender was not found. Set its path under 'Engine'.", "warn")
+        log("The rigging engine was not found. Set its path under 'Engine'.", "warn")
     else:
-        log(f"Blender engine: {v_blender.get()}")
+        log("Engine ready.")
     log("Ready. Choose a model or drop one on the window, press 'Detect Joints' (F4), fix the joints, then 'Auto Rig' (F5).")
     root.after(300, load_input_view)
     if autorun:  # start rigging right away with the last settings
