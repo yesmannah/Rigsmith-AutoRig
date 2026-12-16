@@ -2925,10 +2925,212 @@ def skin(meshes, arm, vox, method, falloff, J=None, G=None, FI=None, AM=(None, N
         Ws = accessory_weights(names, Ws, J, acc_side, vox["H"])
     if G is not None and any(is_finger(n) for n in names):
         Ws = finger_skin(names, Ws, J, G, FI or {})
+    if not os.environ.get("AUTORIG_NO_BANDS"):
+        Ws = joint_bands(meshes, arm, names, Ws)
     if not os.environ.get("AUTORIG_NO_WELD"):
         Ws = weld_weights(meshes, Ws, vox["H"])
     write_weights(meshes, arm, names, Ws)
     return names, Ws
+
+
+# (parent, child, band half-width in limb radii): at these hinge joints the weight goes from
+# the parent to the child bone across an even band centred on the joint, measured along the
+# bisector of the two bones. Uneven blends (from distances on separate armour pieces, folds of
+# clothing) crumple the mesh when the joint bends a lot (sitting, squatting).
+JOINT_BANDS = [(s + p, s + c, k) for s in ("Left", "Right") for p, c, k in
+               (("UpLeg", "Leg", 0.55), ("Leg", "Foot", 0.5))]
+
+
+
+
+BAND_MIN = float(os.environ.get("AUTORIG_BAND_MIN", "0.18"))
+LIMB_PART_PURITY = float(os.environ.get("AUTORIG_LIMB_PURITY", "0.75"))
+
+
+def limb_chain(n):
+    side = "Left" if n.startswith("Left") else "Right" if n.startswith("Right") else ""
+    r = n[len(side):]
+    if not side:
+        return None
+    if r in ("UpLeg", "Leg", "Foot", "ToeBase"):
+        return side + "Leg"
+    if r.startswith(("Shoulder", "Arm", "ForeArm", "Hand")):
+        return side + "Arm"
+    return None
+
+
+def purge_far_bones(W, names, arm, comp, V):
+    """Loose parts that belong to one leg (armour plates, boots, trouser legs) keep weights only
+    from each vertex's main bone and the bones joined to it (parent, children). Stray weights from
+    the spine, hips or the other leg on a thigh plate pull it back when the leg bends a lot, and
+    the part crumples. Parts that span body and limbs (one-piece skin) keep their blends."""
+    col = {n: i for i, n in enumerate(names)}
+    bones = arm.data.bones
+    top = np.argmax(W, 1)
+    chain = np.array([limb_chain(n) or "" for n in names])[top]
+    limb_part = np.zeros(len(W), bool)
+    for c in np.unique(comp):
+        idx = np.nonzero(comp == c)[0]
+        vals, cnt = np.unique(chain[idx], return_counts=True)
+        k = np.argmax(cnt)
+        if vals[k] and cnt[k] >= LIMB_PART_PURITY * len(idx):
+            limb_part[idx] = True
+    n_bad = 0
+    for n, i in col.items():
+        b = bones.get(n)
+        side = n[:4] if n.startswith("Left") else n[:5] if n.startswith("Right") else ""
+        if b is None or not side or not (limb_chain(n) or "").endswith("Leg"):
+            continue
+        rows = np.nonzero(top == i)[0]
+        if not len(rows):
+            continue
+        # on one-piece skin, fade stray weights out from 25% to 55% down the bone, so the
+        # crotch / armpit keep their blend and the rest of the limb is clean
+        h, t = np.array(b.head_local), np.array(b.tail_local)
+        ax = t - h
+        u = ((V[rows] - h) @ ax) / max(ax @ ax, 1e-12)
+        root_bone = n[len(side):] in ("Shoulder", "Arm", "UpLeg")
+        keep = np.where(limb_part[rows] | (not root_bone), 0.0, np.clip((0.55 - u) / 0.3, 0, 1))
+        # keep the whole arm / leg chain (fingers, twist bones) and what the chain hangs from
+        ch = limb_chain(n)
+        ok = {j for m_, j in col.items() if limb_chain(m_) == ch}
+        r = b
+        while r.parent is not None and limb_chain(r.parent.name) == ch:
+            r = r.parent
+        if r.parent is not None and r.parent.name in col:
+            ok.add(col[r.parent.name])
+        drop = np.ones(W.shape[1], bool)
+        drop[list(ok)] = False
+        sub = W[rows]
+        n_bad += int(((sub[:, drop] > 0).any(1) & (keep < 1)).sum())
+        sub[:, drop] *= keep[:, None]
+        sub /= np.maximum(sub.sum(1, keepdims=True), 1e-9)
+        W[rows] = sub
+    return n_bad
+
+
+def _rot_x(deg):
+    a = math.radians(deg)
+    c, s_ = math.cos(a), math.sin(a)
+    return np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]])
+
+
+def leg_bend_stretch(V, E, W, names, bones, poses):
+    """Edges stretched or squashed (< 0.6x or > 1.6x) when the legs bend: linear blend skinning
+    in numpy for the given (thigh, knee, ankle) angles about world X (the model faces -Y)."""
+    col = {n: i for i, n in enumerate(names)}
+    legs = [j for n, j in col.items() if (limb_chain(n) or "").endswith("Leg")]
+    rel = (W[:, legs].sum(1) > 0.01) if legs else np.zeros(len(V), bool)
+    Er = E[rel[E[:, 0]] | rel[E[:, 1]]]
+    if not len(Er):
+        return 0
+    L0 = np.linalg.norm(V[Er[:, 0]] - V[Er[:, 1]], axis=1)
+    bad = 0
+    for a_thigh, a_knee, a_ankle in poses:
+        R = np.repeat(np.eye(3)[None], len(names), 0)
+        T = np.zeros((len(names), 3))
+        for side in ("Left", "Right"):
+            up, lg = side + "UpLeg", side + "Leg"
+            if up not in col or lg not in col or up not in bones or lg not in bones:
+                continue
+            h1, h2 = np.array(bones[up].head_local), np.array(bones[lg].head_local)
+            R1 = _rot_x(a_thigh)
+            t1 = h1 - R1 @ h1
+            R2 = R1 @ _rot_x(a_knee)
+            t2 = R1 @ (h2 - _rot_x(a_knee) @ h2) + t1
+            ft = side + "Foot"
+            R3, t3 = R2, t2
+            if ft in bones:
+                h3 = np.array(bones[ft].head_local)
+                Ra = _rot_x(a_ankle)
+                R3 = R2 @ Ra
+                t3 = R2 @ (h3 - Ra @ h3) + t2
+            for n, (Rb, tb) in ((up, (R1, t1)), (lg, (R2, t2)), (ft, (R3, t3)), (side + "ToeBase", (R3, t3))):
+                if n in col:
+                    R[col[n]], T[col[n]] = Rb, tb
+        Ws = W / np.maximum(W.sum(1, keepdims=True), 1e-9)
+        P = np.einsum("vb,bij,vj->vi", Ws, R, V) + Ws @ T
+        r = np.linalg.norm(P[Er[:, 0]] - P[Er[:, 1]], axis=1) / np.maximum(L0, 1e-9)
+        bad += int(((r < 0.6) | (r > 1.6)).sum())
+    return bad
+
+
+# sitting (as in the Sit Down clip, both ways round), the validation's mild step,
+# and a deep squat with the foot flat on the floor (Squat clip)
+BEND_POSES = ((92, -73, 19), (-92, 73, -19), (-35, 50, 0), (-74, 110, -34))
+MILD_POSE = ((-35, 50, 0), (35, -50, 0))
+
+
+def joint_bands(meshes, arm, names, Ws):
+    col = {n: i for i, n in enumerate(names)}
+    bones = arm.data.bones
+    V = np.concatenate([mesh_verts(o) for o in meshes])
+    W = np.concatenate(Ws).copy()
+    E, off = [], 0
+    for o in meshes:
+        e = np.zeros(len(o.data.edges) * 2, np.int64)
+        o.data.edges.foreach_get("vertices", e)
+        E.append(e.reshape(-1, 2) + off)
+        off += len(o.data.vertices)
+    E = np.concatenate(E) if E else np.zeros((0, 2), np.int64)
+    cost = leg_bend_stretch(V, E, W, names, bones, BEND_POSES)
+    cost0 = cost
+    kept = []
+    # every change is tried, and kept only if the bent legs stretch fewer edges than before
+    if not os.environ.get("AUTORIG_NO_PURGE"):
+        Wt = W.copy()
+        n_purged = purge_far_bones(Wt, names, arm, components(len(V), E), V)
+        c = leg_bend_stretch(V, E, Wt, names, bones, BEND_POSES)
+        if n_purged and c < cost:
+            W, cost = Wt, c
+            kept.append(f"stray weights ({n_purged} vertices)")
+    for pn, cn, k in JOINT_BANDS:
+        if pn not in col or cn not in col or pn not in bones or cn not in bones:
+            continue
+        bp, bc = bones[pn], bones[cn]
+        j = np.array(bc.head_local)
+        up = np.array(bp.tail_local - bp.head_local)
+        uc = np.array(bc.tail_local - bc.head_local)
+        lp, lc = np.linalg.norm(up), np.linalg.norm(uc)
+        if lp < 1e-6 or lc < 1e-6:
+            continue
+        up, uc = up / lp, uc / lc
+        n = up + uc
+        n = n / np.linalg.norm(n) if np.linalg.norm(n) > 1e-6 else uc
+        ip, ic = col[pn], col[cn]
+        pair = W[:, ip] + W[:, ic]
+        d = V - j
+        s_ = d @ n
+        # limb radius at the joint: distance to the bone line of the vertices around it
+        near = (pair > 0.5) & (np.abs(s_) < 0.25 * min(lp, lc))
+        if near.sum() < 10:
+            continue
+        rad = float(np.median(np.linalg.norm(d[near] - np.outer(d[near] @ n, n), axis=1)))
+        b = max(k * rad, BAND_MIN * min(lp, lc))
+        # the whole limb: no stray parent weight down the shin, no child weight up the thigh
+        ph, ct = np.array(bp.head_local), np.array(bc.tail_local)
+        lat = np.minimum(seg_dist(V, ph, j), seg_dist(V, j, ct))
+        zone = (pair > 0.6 * W.sum(1)) & (lat < 2.5 * rad + b) & (s_ > -0.9 * lp) & (s_ < 0.9 * lc)
+        t = np.clip((s_[zone] + b) / (2 * b), 0, 1)
+        wc = t * t * (3 - 2 * t)
+        tot = pair[zone]
+        Wt = W.copy()
+        Wt[zone, ic] = tot * wc
+        Wt[zone, ip] = tot * (1 - wc)
+        # the band is made for deep bends, which a few test poses can't fully judge: it is kept
+        # unless it makes a mild step clearly worse (that is what spoils the validation)
+        m0 = leg_bend_stretch(V, E, W, names, bones, MILD_POSE)
+        m1 = leg_bend_stretch(V, E, Wt, names, bones, MILD_POSE)
+        if m1 <= 1.2 * m0 + 5:
+            W = Wt
+            kept.append(cn)
+    cost = leg_bend_stretch(V, E, W, names, bones, BEND_POSES)
+    out, off = [], 0
+    for Wm in Ws:
+        out.append(W[off:off + len(Wm)])
+        off += len(Wm)
+    log(f"leg joints: bent-leg stretch {cost0} -> {cost} edges ({', '.join(kept) or 'no change'})")
+    return out
 
 
 # ----------------------------------------------------------------------------
@@ -3581,6 +3783,7 @@ def write_view(path, objs, arm=None, names=None, Ws=None, frames=60, J=None, cli
     order = [b.name for b in arm.data.bones] if arm else []
     col_of = {n: i for i, n in enumerate(order)}
     nsk = len(Ws) if Ws is not None else 0
+    nskin = 0  # vertices of the skinned meshes (they come first)
     for k, o in enumerate(objs):
         me = o.data
         n = len(me.vertices)
@@ -3605,12 +3808,13 @@ def write_view(path, objs, arm=None, names=None, Ws=None, frames=60, J=None, cli
             ti[tw <= 0] = -1
             idx.append(ti)
             wt.append(tw)
+            nskin += n
         else:
             idx.append(np.full((n, 4), -1, np.int16))
             wt.append(np.zeros((n, 4), np.float32))
         off += n
     out = dict(V=np.concatenate(Vs), T=np.concatenate(Ts), C=np.concatenate(Cs),
-               idx=np.concatenate(idx), w=np.concatenate(wt))
+               idx=np.concatenate(idx), w=np.concatenate(wt), nskin=np.int64(nskin))
     if arm is not None:
         mw = arm.matrix_world
         bones = arm.data.bones

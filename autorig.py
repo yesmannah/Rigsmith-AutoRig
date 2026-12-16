@@ -6,8 +6,6 @@ AutoRig - automatic bone placement / rigging / skinning
 
 Uses Blender (3.3 or newer) as a background engine. The actual processing is in autorig_core.py.
 """
-import argparse
-import glob
 import json
 import math
 import os
@@ -19,172 +17,8 @@ import sys
 import tempfile
 import threading
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-CORE = os.path.join(HERE, "autorig_core.py")
-SETTINGS = os.path.join(os.path.expanduser("~"), ".autorig_settings.json")
-MODEL_EXTS = (".fbx", ".obj", ".glb", ".gltf", ".stl", ".ply", ".dae", ".blend")
-
-STAGE_KO = {
-    "import": "Importing model",
-    "orient": "Fixing orientation",
-    "voxel": "Voxelizing",
-    "joints": "Estimating joints",
-    "armature": "Creating bones",
-    "skin": "Skinning (weights)",
-    "validate": "Validation / preview",
-    "export": "Exporting",
-}
-SKIN_CHOICES = [
-    ("voxel", "Voxel geodesic (recommended, robust on messy meshes)"),
-    ("heat", "Blender Bone Heat (smoother on clean meshes)"),
-    ("auto", "Auto (Bone Heat, voxel where it fails)"),
-]
-
-
-# ----------------------------------------------------------------------------
-# Blender discovery / job runner
-# ----------------------------------------------------------------------------
-def _ver_key(path):
-    nums = re.findall(r"(\d+)\.(\d+)", path)
-    return tuple(int(x) for x in nums[-1]) if nums else (0, 0)
-
-
-def find_blender():
-    cands = []
-    env = os.environ.get("BLENDER_PATH")
-    if env and os.path.isfile(env):
-        return env
-    w = shutil.which("blender")
-    if w:
-        cands.append(w)
-    pats = [
-        r"C:\Program Files\Blender Foundation\*\blender.exe",
-        r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Blender Foundation\*\blender.exe"),
-        "/Applications/Blender.app/Contents/MacOS/Blender",
-        "/usr/bin/blender", "/snap/bin/blender",
-    ]
-    for p in pats:
-        cands += glob.glob(p)
-    cands = [c for c in cands if os.path.isfile(c)]
-    if not cands:
-        return None
-    return sorted(set(cands), key=_ver_key, reverse=True)[0]
-
-
-# test animations (same keys as CLIPS in autorig_core.py)
-CLIP_LIST = [("test", "Bend Test"), ("idle", "Idle"), ("walk", "Walk"), ("run", "Run"), ("jump", "Jump"),
-             ("sit", "Sit Down"), ("squat", "Squat"), ("wave", "Wave"), ("dance", "Dance"),
-             ("punch", "Punch"), ("kick", "Kick")]
-
-
-def build_cmd(blender, core_args):
-    return [blender, "-b", "--factory-startup", "--python-exit-code", "1", "-P", CORE, "--"] + core_args
-
-
-def rig_args(inp, outdir, formats, skin="voxel", res=128, orient=True, symmetry=True,
-             test_anim=False, preview=True, fingers=True, clips=None):
-    a = ["--input", inp, "--outdir", outdir, "--formats", ",".join(formats), "--skin", skin, "--res", str(res)]
-    fingers = 5 if fingers is True else int(fingers or 0)
-    if fingers == 0:
-        a.append("--no-fingers")
-    elif fingers == 3:
-        a += ["--fingers", "3"]
-    if not orient:
-        a.append("--no-orient")
-    if not symmetry:
-        a.append("--no-symmetry")
-    if test_anim:
-        a.append("--test-anim")
-        if clips:
-            a += ["--anims", ",".join(clips)]
-    if not preview:
-        a.append("--no-preview")
-    return a
-
-
-def run_job(cmd, on_line, proc_holder=None):
-    """Runs Blender, streams lines to on_line. Returns (ok, done_payload, error)."""
-    flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                            encoding="utf-8", errors="replace", creationflags=flags)
-    if proc_holder is not None:
-        proc_holder.append(proc)
-    done, err = None, None
-    for line in proc.stdout:
-        line = line.rstrip()
-        if line.startswith("@@DONE "):
-            try:
-                done = json.loads(line[7:])
-            except ValueError:
-                done = {}
-        elif line.startswith("@@ERROR "):
-            err = line[8:]
-        on_line(line)
-    code = proc.wait()
-    if code != 0 and err is None:
-        err = f"Blender exit code {code}"
-    return (done is not None and err is None), done, err
-
-
-# ----------------------------------------------------------------------------
-# CLI
-# ----------------------------------------------------------------------------
-def cli(argv):
-    p = argparse.ArgumentParser(description="AutoRig - automatic humanoid rigging")
-    p.add_argument("inputs", nargs="+", help="model files or folders")
-    p.add_argument("-o", "--outdir", default=None, help="output folder (default: rigged/ next to the input file)")
-    p.add_argument("--formats", default="fbx", help="one or more of fbx,glb,blend, comma separated")
-    p.add_argument("--skin", default="voxel", choices=[c[0] for c in SKIN_CHOICES])
-    p.add_argument("--res", type=int, default=128, help="voxel resolution (64-256)")
-    p.add_argument("--no-orient", action="store_true")
-    p.add_argument("--anims", help="test animations to include (implies --test-anim), comma separated: "
-                   + ",".join(k for k, _ in CLIP_LIST))
-    p.add_argument("--no-symmetry", action="store_true")
-    p.add_argument("--test-anim", action="store_true", help="include a test animation for checking")
-    p.add_argument("--no-preview", action="store_true")
-    p.add_argument("--no-fingers", action="store_true", help="do not create finger bones")
-    p.add_argument("--fingers", type=int, default=5, choices=[0, 3, 5], help="finger bones per hand: 5, 3 (thumb, index, middle) or 0")
-    p.add_argument("--blender", default=None, help="path of the blender executable")
-    p.add_argument("-v", "--verbose", action="store_true")
-    a = p.parse_args(argv)
-
-    blender = a.blender or find_blender()
-    if not blender:
-        print("Blender not found. Give its path with --blender.")
-        return 2
-    files = []
-    for i in a.inputs:
-        if os.path.isdir(i):
-            files += [os.path.join(i, f) for f in sorted(os.listdir(i)) if f.lower().endswith(MODEL_EXTS)]
-        else:
-            files.append(i)
-    fails = 0
-    for f in files:
-        out = a.outdir or os.path.join(os.path.dirname(os.path.abspath(f)), "rigged")
-        print(f"\n▶ {f}")
-        args = rig_args(os.path.abspath(f), os.path.abspath(out), a.formats.split(","), a.skin, a.res,
-                        not a.no_orient, not a.no_symmetry, a.test_anim or bool(a.anims), not a.no_preview,
-                        0 if a.no_fingers else a.fingers, [c for c in (a.anims or "").split(",") if c])
-
-        def show(line):
-            if line.startswith("@@STAGE"):
-                parts = line.split()
-                print(f"  [{parts[1]}] {STAGE_KO.get(parts[2], parts[2])}")
-            elif a.verbose or line.startswith("@@ERROR"):
-                print("   ", line)
-        ok, done, err = run_job(build_cmd(blender, args), show)
-        if ok:
-            print(f"  ✔ done (quality score {done.get('score')})")
-            for wmsg in done.get("warnings") or []:
-                print(f"  ⚠ check the skeleton: {wmsg}")
-            for o in done.get("outputs", []):
-                print(f"    - {o}")
-        else:
-            fails += 1
-            print(f"  ✘ failed: {err}")
-    return 1 if fails else 0
-
+from autorig_engine import *  # noqa: F401,F403  (find_blender, rig_args, run_job, cli, ...)
+from autorig_engine import HERE, SETTINGS, MODEL_EXTS, STAGE_KO, SKIN_CHOICES, CLIP_LIST, EXTRA_BONES, PRESETS, cli
 
 # ----------------------------------------------------------------------------
 # GUI  (dark theme in the style of an editor plug-in window, tkinter only)
@@ -319,6 +153,10 @@ def gui(autorun=False):
     v_prev = tk.BooleanVar(value=st.get("preview", True))
     _fg = str(st.get("finger_count", 5))  # own key: older versions keep a checkbox under "fingers"
     v_fing = tk.StringVar(value=_fg if _fg in ("5", "3", "0") else "5")
+    v_extra = {k: tk.BooleanVar(value=k in (st.get("extras") or [])) for k in EXTRA_BONES}
+    v_preset = tk.StringVar(value=st.get("preset", "unity") if st.get("preset") in dict(PRESETS) else "unity")
+    v_inplace = tk.BooleanVar(value=bool(st.get("in_place", False)))
+    recent = [f for f in (st.get("recent") or []) if isinstance(f, str)][:12]
     v_status = tk.StringVar(value="Ready")
     v_search = tk.StringVar()
 
@@ -331,6 +169,9 @@ def gui(autorun=False):
 
     def chosen_clips():
         return [k for k, _ in CLIP_LIST if v_clips[k].get()]
+
+    def chosen_extras():
+        return [k for k in EXTRA_BONES if v_extra[k].get()]
 
     def skin_key():
         k = v_skin.get()
@@ -347,7 +188,10 @@ def gui(autorun=False):
         d = dict(blender=v_blender.get(), input=v_input.get(), outdir=v_out.get(), fbx=v_fbx.get(),
                  glb=v_glb.get(), blend=v_blend.get(), skin=skin_key(), res=res_value(),
                  orient=v_orient.get(), symmetry=v_sym.get(), test_anim=v_anim.get(), preview=v_prev.get(),
-                 finger_count=int(v_fing.get()), clips=chosen_clips())
+                 finger_count=int(v_fing.get()), clips=chosen_clips(),
+                 extras=chosen_extras(), preset=v_preset.get(), in_place=v_inplace.get(), recent=recent[:12],
+                 gizmo_size=int(st.get("gizmo_size", 12)), brush_px=int(st.get("brush_px", 40)),
+                 brush_str=int(st.get("brush_str", 50)), anim_speed=str(st.get("anim_speed", "1")))
         try:
             json.dump(d, open(SETTINGS, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
         except OSError:
@@ -517,6 +361,9 @@ def gui(autorun=False):
     b_sample = button(tb, "＋  Sample Character", lambda: make_sample(), "ghost")
     b_sample.pack(side="left", padx=px(2))
     tooltip(b_sample, "Creates a test human / chibi character and sets it as the input.")
+    b_batch = button(tb, "☰  Batch", lambda: open_batch(), "ghost")
+    b_batch.pack(side="left", padx=px(2))
+    tooltip(b_batch, "Rigs many models one after another with the current settings, without editing joints.")
     b_open = button(tb, "▤  Output Folder", lambda: open_out(), "ghost")
     b_open.pack(side="left", padx=px(2))
     b_stop = button(tb, "■  Stop", lambda: stop(), "ghost")
@@ -547,6 +394,8 @@ def gui(autorun=False):
     pct.pack(side="right", padx=(px(4), px(10)))
     prog = tk.Canvas(sbar, width=px(240), height=px(6), bg=C["panel2"], highlightthickness=0)
     prog.pack(side="right")
+    el_lbl = tk.Label(sbar, text="", bg=C["panel2"], fg=C["dim"], font=FS)
+    el_lbl.pack(side="right", padx=(0, px(12)))
 
     def set_progress(frac, color=None):
         prog.delete("all")
@@ -748,7 +597,32 @@ def gui(autorun=False):
 
     # input / output
     c_io = category("Input / Output")
-    file_value(prop(c_io, "Character Model", "FBX, OBJ, GLB, GLTF, STL, PLY, DAE, BLEND"), v_input, browse_input)
+    v_in_row = prop(c_io, "Character Model", "FBX, OBJ, GLB, GLTF, STL, PLY, DAE, BLEND")
+    file_value(v_in_row, v_input, browse_input)
+    b_recent = button(v_in_row, "▾", lambda: show_recent(), "small")
+    b_recent.pack(side="left", padx=(px(2), 0))
+    tooltip(b_recent, "Recently opened models")
+
+    def show_recent():
+        mnu = tk.Menu(root, tearoff=0, bg=C["panel2"], fg=C["text"], activebackground=C["accent"],
+                      activeforeground="#ffffff", bd=0, font=F)
+        if not recent:
+            mnu.add_command(label="No recent models", state="disabled")
+        for f in recent:
+            mnu.add_command(label=f, state="normal" if os.path.isfile(f) else "disabled",
+                            command=lambda f=f: v_input.set(f) if not state["busy"] else None)
+        if recent:
+            mnu.add_separator()
+            mnu.add_command(label="Clear the list", command=lambda: (recent.clear(), save_settings()))
+        mnu.tk_popup(b_recent.winfo_rootx(), b_recent.winfo_rooty() + b_recent.winfo_height())
+
+    def add_recent(f):
+        f = os.path.abspath(f)
+        if f in recent:
+            recent.remove(f)
+        recent.insert(0, f)
+        del recent[12:]
+        save_settings()
 
     # rigging
     c_rig = category("Rigging")
@@ -771,6 +645,17 @@ def gui(autorun=False):
                "5: thumb to pinky.  3: thumb, index, middle (cartoon / mitten hands; on a 4-finger hand each takes two fingers).  "
                "None: the whole hand moves with one bone. Press Detect Joints again after changing it.")
     segmented(vfb, v_fing, [("5", "5 Fingers"), ("3", "3 Fingers"), ("0", "None")]).pack(anchor="w")
+    vx = prop(c_rig, "Extra Bones", "Optional bones added when you rig. Leave them off for a plain Mixamo / Humanoid skeleton.",
+              "Twist: forearm keeps its shape when the hand turns.  Face: jaw + eyes.  Chains: long hair, ponytail, cape, "
+              "tail hanging behind the body. Applied when you press Auto Rig.")
+    for k, (nm, tip) in EXTRA_BONES.items():
+        cell = tk.Frame(vx, bg=C["panel"])
+        cell.pack(side="top", anchor="w", pady=(0, px(2)))
+        checkbox(cell, v_extra[k], C["panel"]).pack(side="left")
+        lb = tk.Label(cell, text=nm, bg=C["panel"], fg=C["text"], font=F, cursor="hand2")
+        lb.pack(side="left", padx=(px(5), 0))
+        lb.bind("<Button-1>", lambda e, k=k: v_extra[k].set(not v_extra[k].get()))
+        tooltip(lb, tip)
     check_value(prop(c_rig, "Auto Orientation", "Turns the model so that it faces -Y with +Z up.",
               "Stands the model up and turns it to face the front automatically. Off: used as it is in the file."), v_orient)
     check_value(prop(c_rig, "Force Symmetry", "Makes the left and right joint positions symmetric.",
@@ -887,6 +772,12 @@ def gui(autorun=False):
             b.pack(side="left", padx=(0, 1), pady=px(4))
             b.attr = "edit"
             tg.append(b)
+            b = toggle_btn(bar, "🖌 Paint Weights", lambda: vw.paint, lambda v: set_paint_mode(v),
+                           "Fix the skin weights by hand: pick a bone, then paint where it should (Add) or should not "
+                           "(Subtract) move the mesh, or Smooth the edges. Available after rigging.")
+            b.pack(side="left", padx=(0, 1), pady=px(4))
+            b.attr = "paint"
+            tg.append(b)
 
         def refresh(*_):
             for name, b in vbtn.items():
@@ -897,6 +788,8 @@ def gui(autorun=False):
                     b.set_enabled(vw.has_rig)
                 if b.attr == "edit":
                     b.set_enabled(vw.can_edit and not state["busy"])
+                if b.attr == "paint":
+                    b.set_enabled(vw.has_rig and bool(state["result"]) and not state["busy"])
                 b.paint()
         bar.refresh = refresh
         refresh()
@@ -940,20 +833,29 @@ def gui(autorun=False):
         vp_turn_lbl.pack(side="right", padx=px(6))
         # joint editing bar (shown in edit mode)
         vp_edit = tk.Frame(vp_body, bg="#2b2a20")
-        tk.Label(vp_edit, text="✥ Edit Joints", bg="#2b2a20", fg="#ffd84a", font=FB).pack(side="left", padx=(px(8), px(8)))
-        ed_joint = tk.Label(vp_edit, text="", bg="#2b2a20", fg=C["text"], font=FS, width=22, anchor="w")
+        el = tk.Label(vp_edit, text="✥ Edit", bg="#2b2a20", fg="#ffd84a", font=FB)
+        el.pack(side="left", padx=(px(8), px(8)))
+        tooltip(el, "Drag a dot or its arrows to move a joint; rings turn the joints below it.  "
+                    "Double-click: + joints below · W move · E rotate · Ctrl+Z undo")
+        ed_joint = tk.Label(vp_edit, text="", bg="#2b2a20", fg=C["text"], font=FS, width=17, anchor="w")
         ed_joint.pack(side="left")
         ed_mirror = toggle_btn(vp_edit, "Mirror L/R", lambda: vw.mirror, lambda v: setattr(vw, "mirror", v),
                                "Moving a left joint also moves the right one as a mirror image (and the other way round).")
         ed_mirror.pack(side="left", padx=(0, 1), pady=px(4))
-        ed_reset = tk.Label(vp_edit, text="Reset Joints", font=FS, padx=px(7), pady=px(2), cursor="hand2",
+        ed_reset = tk.Label(vp_edit, text="Reset", font=FS, padx=px(7), pady=px(2), cursor="hand2",
                             bg=C["btn"], fg=C["text"])
         ed_reset.pack(side="left", padx=(px(4), 1), pady=px(4))
         ed_reset.bind("<Button-1>", lambda e: vw.reset_joints())
         tooltip(ed_reset, "Puts every joint back where the automatic rig placed it.")
+        for txt, fn, tip in (("Save…", lambda: save_joint_preset(), "Saves these joint positions to a file, to reuse them on a similar character."),
+                             ("Load…", lambda: load_joint_preset(), "Loads joint positions saved with 'Save…'. They are fitted to this model's height and position.")):
+            jb = tk.Label(vp_edit, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
+            jb.pack(side="left", padx=(1, 0), pady=px(4))
+            jb.bind("<Button-1>", lambda e, fn=fn: fn())
+            tooltip(jb, tip)
         ed_modes = {}
-        for key, txt, tip in (("move", "✥ Move (W)", "Arrows: move the joint along X / Y / Z  (W)"),
-                              ("rotate", "⟲ Rotate (E)", "Rings: turn the joints below the selected one around X / Y / Z  (E)")):
+        for key, txt, tip in (("move", "✥ Move", "Arrows: move the joint along X / Y / Z  (W)"),
+                              ("rotate", "⟲ Rotate", "Rings: turn the joints below the selected one around X / Y / Z  (E)")):
             mb = tk.Label(vp_edit, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
             mb.pack(side="left", padx=(px(6) if key == "move" else 1, 0), pady=px(4))
             mb.bind("<Button-1>", lambda e, k=key: vw.set_gizmo(k))
@@ -965,11 +867,67 @@ def gui(autorun=False):
             ub.pack(side="left", padx=(px(4) if txt == "↶" else 1, 0), pady=px(4))
             ub.bind("<Button-1>", lambda e, fn=fn: fn())
             tooltip(ub, tip)
-        ed_rerig = button(vp_edit, "▶  Auto Rig with These Joints", lambda: rerig(), "primary")
+        # gizmo size: a share of the viewport height, the same on screen at any zoom
+        v_giz = tk.IntVar(value=int(st.get("gizmo_size", 12)))
+        tk.Label(vp_edit, text="Size", bg="#2b2a20", fg=C["dim"], font=FS).pack(side="left", padx=(px(8), px(2)))
+        giz = slider(vp_edit, v_giz, 4, 30, 1, "#2b2a20")
+        giz.configure(width=px(70))
+        giz.pack(side="left", pady=px(4))
+        tooltip(giz, "Size of the move arrows and rotation rings on screen. They keep this size whatever the zoom.")
+
+        def set_giz(*_):
+            vw.gizmo_frac = max(4, min(30, int(v_giz.get()))) / 100.0
+            st["gizmo_size"] = int(v_giz.get())
+            vw.request()
+        v_giz.trace_add("write", set_giz)
+        set_giz()
+        ed_rerig = button(vp_edit, "▶  Auto Rig", lambda: rerig(), "primary")
         ed_rerig.pack(side="left", padx=px(8), pady=px(3))
         tooltip(ed_rerig, "Builds the bones at the joints you placed and computes the skinning again.")
-        tk.Label(vp_edit, text="Double-click: + joints below · W move · E rotate · Ctrl+Z undo",
-                 bg="#2b2a20", fg=C["dim"], font=FS).pack(side="right", padx=px(8))
+        vp_paint = tk.Frame(vp_body, bg="#20262e")
+        pl = tk.Label(vp_paint, text="🖌 Paint", bg="#20262e", fg="#8cc8ff", font=FB)
+        pl.pack(side="left", padx=(px(8), px(8)))
+        tooltip(pl, "Drag on the mesh to paint the chosen bone's weight.  Ctrl+click: pick the bone under the cursor.  "
+                    "Alt+drag: orbit · RMB: pan · wheel: zoom · Ctrl+Z: undo a stroke.")
+        v_pbone = tk.StringVar()
+        cb_bone = ttk.Combobox(vp_paint, textvariable=v_pbone, state="readonly", width=14, font=FS)
+        cb_bone.pack(side="left", pady=px(4))
+        tooltip(cb_bone, "The bone whose weight you paint. Ctrl+click on the mesh picks the bone that moves that spot most.")
+        v_pmode = tk.StringVar(value="add")
+        segmented(vp_paint, v_pmode, [("add", "Add"), ("subtract", "Subtract"), ("smooth", "Smooth")]).pack(side="left", padx=(px(8), 0))
+        v_prad = tk.IntVar(value=int(st.get("brush_px", 40)))
+        v_pstr = tk.IntVar(value=int(st.get("brush_str", 50)))
+        for txt, var, lo, hi, tip in (("Radius", v_prad, 8, 160, "Brush radius on screen (pixels)."),
+                                      ("Strength", v_pstr, 5, 100, "How much one stroke changes the weight.")):
+            tk.Label(vp_paint, text=txt, bg="#20262e", fg=C["dim"], font=FS).pack(side="left", padx=(px(8), px(2)))
+            sc_ = slider(vp_paint, var, lo, hi, 1, "#20262e")
+            sc_.configure(width=px(60))
+            sc_.pack(side="left", pady=px(4))
+            tooltip(sc_, tip)
+        pb_undo = tk.Label(vp_paint, text="↶", font=FB, padx=px(8), pady=0, cursor="hand2", bg=C["btn"], fg=C["text"])
+        pb_undo.pack(side="left", padx=(px(8), 0), pady=px(4))
+        pb_undo.bind("<Button-1>", lambda e: vw.paint_undo())
+        tooltip(pb_undo, "Undo the last stroke  (Ctrl+Z)")
+        pb_apply = button(vp_paint, "✔  Apply", lambda: apply_weights(), "primary")
+        pb_apply.pack(side="left", padx=px(8), pady=px(3))
+        tooltip(pb_apply, "Writes the painted weights into the rig result (FBX / GLB / BLEND in the work folder). "
+                          "Then 'Save Result' saves them.")
+
+        def paint_opts(*_):
+            vw.paint_mode = v_pmode.get()
+            vw.brush_px = int(v_prad.get())
+            vw.brush_strength = int(v_pstr.get()) / 100.0
+            st["brush_px"], st["brush_str"] = int(v_prad.get()), int(v_pstr.get())
+            vw.request()
+        for _v in (v_pmode, v_prad, v_pstr):
+            _v.trace_add("write", paint_opts)
+        paint_opts()
+
+        def pick_bone_from_list(e=None):
+            names = [str(x) for x in vw.model["names"]]
+            if v_pbone.get() in names:
+                vw.set_paint_bone(names.index(v_pbone.get()))
+        cb_bone.bind("<<ComboboxSelected>>", pick_bone_from_list)
     else:
         vw = None
     vp_holder.pack(fill="both", expand=True, padx=px(4), pady=(0, px(4)))
@@ -998,6 +956,8 @@ def gui(autorun=False):
     def set_edit_mode(on):
         if vw is None:
             return
+        if on and vw.paint:
+            set_paint_mode(False)
         vw.set_edit(on and not state["busy"])
         if vw.edit:
             vp_edit.pack(fill="x", padx=px(4), before=vp_holder)
@@ -1050,6 +1010,131 @@ def gui(autorun=False):
                 return
             start_rig(joints=path)
 
+    # ----- joint presets (reuse joint positions on a similar character)
+    def _fit_frame(m):
+        lo, hi = m["V"].min(0), m["V"].max(0)
+        return np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, lo[2]]), float(hi[2] - lo[2]) or 1.0
+
+    def save_joint_preset():
+        if vw is None or not vw.can_edit:
+            return
+        path = filedialog.asksaveasfilename(title="Save joints", defaultextension=".json",
+                                            initialfile=os.path.splitext(os.path.basename(v_input.get()))[0] + "_joints.json",
+                                            filetypes=[("AutoRig joints", "*.json")])
+        if not path:
+            return
+        base, hgt = _fit_frame(vw.model)
+        d = {"autorig_joints": 1, "base": base.tolist(), "height": hgt,
+             "joints": {str(n): [float(x) for x in p_] for n, p_ in zip(vw.model["jnames"], vw.model["jpos"])}}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(d, f, indent=1)
+        log(f"Joints saved: {path}", "ok")
+        set_status("Joints saved  ·  " + os.path.basename(path), "ok")
+
+    def load_joint_preset():
+        if vw is None or not vw.can_edit:
+            return
+        path = filedialog.askopenfilename(title="Load joints", filetypes=[("AutoRig joints", "*.json"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            d = json.load(open(path, encoding="utf-8"))
+            J = d["joints"]
+        except Exception as e:
+            messagebox.showerror("Load joints", f"Not an AutoRig joints file.\n\n{e}")
+            return
+        base, hgt = _fit_frame(vw.model)
+        k = hgt / float(d.get("height") or hgt)
+        b0 = np.array(d.get("base") or base, float)
+        before = vw.model["jpos"].copy()
+        n_ok = 0
+        for i, n in enumerate(vw.model["jnames"]):
+            if str(n) in J:
+                vw.model["jpos"][i] = (np.array(J[str(n)], float) - b0) * k + base
+                n_ok += 1
+        vw._record(before)
+        vw._posed = None
+        vw.request()
+        on_joint_edit(vw)
+        log(f"Joints loaded from {os.path.basename(path)}: {n_ok} of {len(vw.model['jnames'])} matched"
+            + (f", scaled x{k:.2f} to this model's height" if abs(k - 1) > 0.01 else ""), "ok")
+        set_status(f"{n_ok} joints loaded  →  check them, then press 'Auto Rig' (F5)", "ok")
+
+    # ----- weight painting
+    def set_paint_mode(on):
+        if vw is None:
+            return
+        if on:
+            if state["busy"] or not state["result"] or not vw.has_rig:
+                return
+            if vw.edit:
+                set_edit_mode(False)
+            vw.stop()
+            vw.set_frame(0) if vw.n_frames else None
+            if vw._pw is None or vw.model is not getattr(vw, "_paint_model", None):
+                if not vw.start_paint():
+                    return
+                vw._paint_model = vw.model
+            names = [str(x) for x in vw.model["names"]]
+            cb_bone.configure(values=names)
+            if vw.paint_bone is None:
+                vw.set_paint_bone(names.index("Spine") if "Spine" in names else 0)
+            v_pbone.set(names[vw.paint_bone])
+            vw.paint = True
+            vw.show_weights = True
+            vw._heat()
+            vp_paint.pack(fill="x", padx=px(4), before=vp_holder)
+            set_status("Paint Weights  →  choose a bone (or Ctrl+click the mesh), paint, then 'Apply'", "idle")
+        else:
+            if vw.paint:
+                vw.stop_paint()
+            vp_paint.pack_forget()
+        on_paint(vw)
+        vp_tools.refresh()
+
+    def on_paint(v):
+        if v.paint_bone is not None and v.model is not None and "names" in v.model:
+            v_pbone.set(str(v.model["names"][v.paint_bone]))
+        pb_apply.set_enabled(v.weights_changed and not state["busy"])
+
+    def apply_weights():
+        r = state["result"]
+        if vw is None or not r or state["busy"] or vw._pw is None:
+            return
+        outs = {os.path.splitext(f)[1].lower().lstrip("."): f for f in (r.get("outputs") or []) if os.path.isfile(f)}
+        if "blend" not in outs:
+            messagebox.showwarning("Apply Weights", "The rig file (.blend) of this result was not found. Rig again.")
+            return
+        b = check_blender()
+        if not b:
+            return
+        names, idx, w = vw.paint_export()
+        state["runs"] += 1
+        npz = os.path.join(WORK, f"weights_{state['runs']}.npz")
+        np.savez(npz, names=names, idx=idx, w=w)
+        blend = outs["blend"]
+        base = re.sub(r"_rigged$", "", os.path.splitext(os.path.basename(blend))[0])
+        args = ["--rigged", blend, "--set-weights", npz, "--formats", ",".join(k for k in ("fbx", "glb", "blend") if k in outs),
+                "--outdir", os.path.dirname(blend), "--name", base]
+
+        def ok(done):
+            vw._paint_undo = []
+            on_paint(vw)
+            log("Painted weights applied to the rig result. Press 'Save Result' to save the files.", "ok")
+            set_status("Weights applied  →  'Save Result' saves them", "ok")
+        launch(build_cmd(b, args), "Apply weights", ok)
+
+    def open_batch():
+        import autorig_batch
+        autorig_batch.open_batch(dict(
+            root=root, C=C, px=px, F=F, FB=FB, FS=FS, FT=FT, FM=FM, button=button, checkbox=checkbox,
+            segmented=segmented, popup=popup, tooltip=tooltip, log=log, check_blender=check_blender,
+            settings=lambda: dict(skin=skin_key(), res=res_value(), orient=v_orient.get(), symmetry=v_sym.get(),
+                                  anim=v_anim.get(), preview=v_prev.get(), fingers=int(v_fing.get()),
+                                  clips=chosen_clips(), extras=chosen_extras(), preset=v_preset.get(),
+                                  in_place=v_inplace.get(), fbx=v_fbx.get(), glb=v_glb.get(), blend=v_blend.get()),
+            outdir=v_out.get().strip(), st=st, save_settings=save_settings))
+
     def turn_text():
         t = state["turn"]
         if t is None:
@@ -1062,6 +1147,7 @@ def gui(autorun=False):
         if vw is None or m is None:
             return
         set_edit_mode(False)
+        set_paint_mode(False)
         if state["turn"] is not None:
             m = autorig_view.turned(m, state["turn"])
         state["model"] = m
@@ -1161,6 +1247,9 @@ def gui(autorun=False):
         state["model"] = m
         vp_message("")
         set_edit_mode(False)
+        set_paint_mode(False)
+        vw._pw = None
+        vw.paint_bone = None
         vw.set_model(m)
         vp_tools.refresh()
         vp_cap.configure(text=caption)
@@ -1225,6 +1314,8 @@ def gui(autorun=False):
         return b
 
     def launch(cmd, title, on_ok):
+        state["t0"] = time.time()
+        state["job_title"] = title
         set_busy(True)
         set_progress(0.02)
         set_status(title + "…", "busy")
@@ -1324,7 +1415,8 @@ def gui(autorun=False):
         os.makedirs(work, exist_ok=True)
         view = os.path.join(work, "view.npz")
         args = rig_args(os.path.abspath(inp), work, fm, skin_key(), res_value(),
-                        v_orient.get(), v_sym.get(), v_anim.get(), v_prev.get(), int(v_fing.get()), chosen_clips())
+                        v_orient.get(), v_sym.get(), v_anim.get(), v_prev.get(), int(v_fing.get()), chosen_clips(),
+                        chosen_extras())
         if vw is not None:
             args += ["--view", view]
         if joints:
@@ -1366,7 +1458,7 @@ def gui(autorun=False):
         if not r or state["busy"]:
             return
         outs = {os.path.splitext(f)[1].lower().lstrip("."): f for f in (r.get("outputs") or []) if os.path.isfile(f)}
-        win = popup("Save Result", 560, 400)
+        win = popup("Save Result", 600, 500)
         win.transient(root)
         win.grab_set()
         body = tk.Frame(win, bg=C["bg"])
@@ -1406,6 +1498,16 @@ def gui(autorun=False):
         row.pack(fill="x", pady=(px(6), 0))
         checkbox(row, v_extra, C["bg"]).pack(side="left")
         tk.Label(row, text="Also save the preview image and the quality report", bg=C["bg"], fg=C["text"], font=FS).pack(side="left", padx=(px(6), 0))
+        # export options
+        tk.Label(body, text="Target engine", bg=C["bg"], fg=C["text"], font=F).pack(anchor="w", pady=(px(12), px(3)))
+        segmented(body, v_preset, PRESETS).pack(anchor="w")
+        tk.Label(body, text="Unreal adds a 'root' bone at the origin that carries the root motion of walk / run / jump.",
+                 bg=C["bg"], fg=C["dim"], font=FS).pack(anchor="w", pady=(px(2), 0))
+        row = tk.Frame(body, bg=C["bg"])
+        row.pack(fill="x", pady=(px(8), 0))
+        checkbox(row, v_inplace, C["bg"]).pack(side="left")
+        tk.Label(row, text="Animations in place (walk / run / jump do not travel; sway and bounce stay)",
+                 bg=C["bg"], fg=C["text"], font=FS).pack(side="left", padx=(px(6), 0))
         summary = tk.Label(body, text="", bg=C["bg"], fg=C["accent"], font=FS, anchor="w", justify="left")
         summary.pack(fill="x", pady=(px(12), 0))
 
@@ -1427,6 +1529,36 @@ def gui(autorun=False):
             out = v_dst.get().strip()
             files = chosen()
             if not files or not out:
+                return
+            fm = [k for k, _, _, var in fmts if var.get() and k in outs]
+            if fm and (v_preset.get() != "unity" or v_inplace.get()) and "blend" in outs:
+                # export options: the engine writes the files again from the rig
+                b = check_blender()
+                if not b:
+                    return
+                base = re.sub(r"_rigged$", "", os.path.splitext(os.path.basename(outs["blend"]))[0])
+                args = ["--rigged", outs["blend"], "--dest-only", "--formats", ",".join(fm), "--outdir", out,
+                        "--name", base, "--preset", v_preset.get()] + (["--in-place"] if v_inplace.get() else [])
+                extra = [f for f in files if os.path.splitext(f)[1].lower() not in (".fbx", ".glb", ".blend")]
+                v_out.set(out)
+                save_settings()
+                win.destroy()
+
+                def ok(done):
+                    saved = list(done.get("outputs") or [])
+                    try:
+                        for f in extra:
+                            dst = os.path.join(out, os.path.basename(f))
+                            shutil.copy2(f, dst)
+                            saved.append(dst)
+                    except OSError as e:
+                        log(f"Could not copy {e}", "warn")
+                    log(f"Saved: {out}  ({dict(PRESETS)[v_preset.get()]}{', in place' if v_inplace.get() else ''})", "ok")
+                    for f in saved:
+                        log("  ✔ " + os.path.basename(f), "ok")
+                    set_status(f"Saved  ·  {', '.join(x.upper() for x in fm)}  ·  {out}", "ok")
+                    messagebox.showinfo("Saved", f"Saved {len(saved)} file(s) to:\n\n{out}", parent=root)
+                launch(build_cmd(b, args), "Save", ok)
                 return
             try:
                 os.makedirs(out, exist_ok=True)
@@ -1486,6 +1618,7 @@ def gui(autorun=False):
     v_input.trace_add("write", lambda *_: upd_result_btns())
     if vw is not None:
         vw.on_edit = on_joint_edit
+        vw.on_paint = on_paint
         v_orient.trace_add("write", lambda *_: upd_turn_btns())
 
     def on_drop(e):
@@ -1578,10 +1711,10 @@ def gui(autorun=False):
         b_play.pack(side="left", padx=px(8), pady=px(6))
         n = len(m["anim"])
         sc = tk.Scale(ctl, from_=0, to=n - 1, orient="horizontal", variable=v_fr, showvalue=False,
-                      bg=C["panel2"], fg=C["text"], troughcolor=C["input"], highlightthickness=0, bd=0,
-                      sliderrelief="flat", activebackground=C["accent"], command=lambda v: (av.stop(), av.set_frame(int(float(v)))))
+                      bg="#c8c8c8", fg=C["text"], troughcolor="#3a3a3a", highlightthickness=0, bd=0, width=px(10),
+                      sliderlength=px(14), sliderrelief="flat", activebackground=C["accent"], command=lambda v: (av.stop(), av.set_frame(int(float(v)))))
         sc.pack(side="left", fill="x", expand=True, padx=px(8))
-        lab = tk.Label(ctl, text="", bg=C["panel2"], fg=C["text"], font=FM, width=12)
+        lab = tk.Label(ctl, text="", bg=C["panel2"], fg=C["text"], font=FM, width=20)
         lab.pack(side="left", padx=px(8))
 
         def set_follow(v):
@@ -1599,11 +1732,39 @@ def gui(autorun=False):
                               "Camera follows the character. Off: the view shows the whole path, so you see it travel "
                               "(walk, run and jump really move forward).")
         b_follow.pack(side="left", padx=(0, px(8)))
+        # playback speed
+        v_speed = tk.StringVar(value=str(st.get("anim_speed", "1")))
+        segmented(ctl, v_speed, [("0.25", "¼×"), ("0.5", "½×"), ("1", "1×"), ("2", "2×")]).pack(side="left", padx=(0, px(8)))
+
+        def set_speed(*_):
+            av.speed = float(v_speed.get())
+            st["anim_speed"] = v_speed.get()
+        v_speed.trace_add("write", set_speed)
+        set_speed()
+
+        # loop range: [ = start here, ] = end here
+        def set_loop(which):
+            n_ = av.n_frames
+            a, b = av.loop or (0, n_ - 1)
+            if which == "in":
+                a = av.frame
+            elif which == "out":
+                b = av.frame
+            av.loop = None if which == "clear" or (a <= 0 and b >= n_ - 1) else (min(a, b), max(a, b))
+            changed(av)
+        for txt, key, tip in (("[ In", "in", "Loop starts at this frame  ( [ )"), ("Out ]", "out", "Loop ends at this frame  ( ] )"),
+                              ("⟲ All", "clear", "Play the whole clip again")):
+            lb_ = tk.Label(ctl, text=txt, font=FS, padx=px(6), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
+            lb_.pack(side="left", padx=(0, 1))
+            lb_.bind("<Button-1>", lambda e, k=key: set_loop(k))
+            tooltip(lb_, tip)
+        win.bind("<bracketleft>", lambda e: set_loop("in"))
+        win.bind("<bracketright>", lambda e: set_loop("out"))
 
         def changed(v):
             tools.refresh()
             v_fr.set(v.frame)
-            lab.configure(text=f"{v.frame + 1:3d} / {v.n_frames}")
+            lab.configure(text=f"{v.frame + 1:3d} / {v.n_frames}" + (f"  ⟲{v.loop[0] + 1}-{v.loop[1] + 1}" if v.loop else ""))
             b_play.configure(text="❚❚  Pause" if v.playing else "▶  Play")
         av.on_change = changed
 
@@ -1616,6 +1777,7 @@ def gui(autorun=False):
             av.set_model(am, keep_camera=av.model is not None)
             set_follow(av.follow)  # new clip: frame its path (or the character)
             b_follow.paint()
+            av.loop = None
             sc.configure(to=len(am["anim"]) - 1)
             for j, b in enumerate(cbtn):
                 on = j == i
@@ -1631,11 +1793,15 @@ def gui(autorun=False):
             b.bind("<Button-1>", lambda e, i=i: pick(i))
             cbtn.append(b)
         tk.Label(side, text="↑ / ↓ switch", bg=C["panel2"], fg=C["dim"], font=FS).pack(anchor="w", padx=px(8), pady=px(8))
+        b_load = button(side, "＋ Load Animation…", lambda: load_animation(), "small")
+        b_load.pack(fill="x", padx=px(6), pady=(px(4), px(8)), side="bottom")
+        tooltip(b_load, "Copies an animation file (Mixamo FBX, BVH, Unreal mannequin, GLB) onto this rig. "
+                        "It is added to the list and to the exported files.")
         win.bind("<Up>", lambda e: pick((cur["i"] - 1) % len(names)))
         win.bind("<Down>", lambda e: pick((cur["i"] + 1) % len(names)))
         av.anim_at_zero = True
         av.show_bones = True
-        pick(0)
+        pick(min(state.pop("anim_pick", 0), len(names) - 1))
         win.after(300, av.play)
         win.bind("<space>", lambda e: av.toggle_play())
 
@@ -1645,6 +1811,52 @@ def gui(autorun=False):
             win.destroy()
         win.protocol("WM_DELETE_WINDOW", close)
         win.bind("<Escape>", lambda e: close())
+
+    def load_animation():
+        r = state["result"]
+        m = state["model"]
+        if not r or m is None or state["busy"]:
+            return
+        outs = {os.path.splitext(f)[1].lower().lstrip("."): f for f in (r.get("outputs") or []) if os.path.isfile(f)}
+        if "blend" not in outs:
+            messagebox.showwarning("Load Animation", "The rig file (.blend) of this result was not found. Rig again.")
+            return
+        path = filedialog.askopenfilename(title="Animation to copy onto the rig", parent=state.get("anim_win") or root,
+                                          filetypes=[("Animations", "*.fbx *.bvh *.glb *.gltf *.dae"), ("All files", "*.*")])
+        if not path:
+            return
+        b = check_blender()
+        if not b:
+            return
+        state["runs"] += 1
+        npz = os.path.join(WORK, f"anim_{state['runs']}.npz")
+        blend = outs["blend"]
+        base = re.sub(r"_rigged$", "", os.path.splitext(os.path.basename(blend))[0])
+        args = ["--rigged", blend, "--retarget", os.path.abspath(path), "--view", npz,
+                "--formats", ",".join(k for k in ("fbx", "glb", "blend") if k in outs),
+                "--outdir", os.path.dirname(blend), "--name", base]
+
+        def ok(done):
+            try:
+                d = np.load(npz)
+                A = d["anim"]
+                nm = str(d["name"])
+            except Exception as e:
+                log(f"Animation data could not be read: {e}", "err")
+                return
+            if "anims" not in m or "clip_len" not in m:
+                m["anims"], m["clip_len"] = m["anim"], np.array([len(m["anim"])])
+                m["clip_keys"], m["clip_names"] = np.array(["test"]), np.array(["Bend Test"])
+            m["anims"] = np.concatenate([m["anims"], A])
+            m["clip_len"] = np.r_[m["clip_len"], len(A)]
+            m["clip_keys"] = np.r_[m["clip_keys"], ["ext_" + nm]]
+            m["clip_names"] = np.r_[m["clip_names"], [nm.replace("_", " ")]]
+            log(f"Animation added: {nm} ({len(A)} frames). It is also in the exported files now.", "ok")
+            set_status(f"Animation '{nm}' added  ·  'Save Result' saves it with the rig", "ok")
+            state["anim_pick"] = len(m["clip_len"]) - 1
+            close_anim_window()
+            open_anim_window()
+        launch(build_cmd(b, args), "Load animation", ok)
 
     def choose_clips():
         win = tk.Toplevel(root)
@@ -1795,6 +2007,7 @@ def gui(autorun=False):
                         close_anim_window()
                         upd_result_btns()
                         log(f"Shown in the viewport: {os.path.basename(src)}")
+                        add_recent(src)
                         set_status("Model loaded  →  press 'Detect Joints' (F4)", "idle")
                     else:
                         vp_message("Could not show the model")
@@ -1818,6 +2031,8 @@ def gui(autorun=False):
                 else:
                     ok, done, err, on_ok = val
                     set_busy(False)
+                    el_lbl.configure(text=f"{state.get('job_title', '')} {'took' if ok else 'stopped after'} "
+                                          f"{time.time() - state.get('t0', time.time()):.0f}s")
                     if ok:
                         set_progress(1.0, C["ok"])
                         on_ok(done)
@@ -1828,6 +2043,9 @@ def gui(autorun=False):
                         messagebox.showerror("Failed", f"Processing failed.\n\n{err}")
         except queue.Empty:
             pass
+        if state["busy"] and state.get("t0"):
+            t = int(time.time() - state["t0"])
+            el_lbl.configure(text=f"⏱ {t // 60}:{t % 60:02d}   ·   Esc / ■ Stop to cancel")
         root.after(100, poll)
 
     def on_close():
@@ -1841,11 +2059,14 @@ def gui(autorun=False):
     root.bind("<F4>", lambda e: detect_joints())
     root.bind("<Control-s>", lambda e: save_result())
     root.bind("<Control-n>", lambda e: new_project())
+    root.bind("<Escape>", lambda e: stop() if state["busy"] else None, add="+")
 
     def joint_history(redo):
         # only while editing joints: undo / redo joint moves (never touches the rig result)
         if vw is not None and vw.edit and (vw.redo() if redo else vw.undo()):
             set_status(("Redo" if redo else "Undo") + " joint move", "idle")
+        elif vw is not None and vw.paint and not redo and vw.paint_undo():
+            set_status("Undo paint stroke", "idle")
         return "break"
     root.bind("<Control-z>", lambda e: joint_history(False))
     root.bind("<Control-Z>", lambda e: joint_history(True))  # Ctrl+Shift+Z

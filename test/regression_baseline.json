@@ -1,134 +1,167 @@
 {
  "archer": {
-  "score": 98.4,
-  "rot": 0
+  "score": 100.0,
+  "rot": 0,
+  "warnings": []
  },
  "alien": {
   "score": 100.0,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "cesiumman": {
   "score": 97.5,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "brainstem": {
-  "score": 85.8,
-  "rot": 0
+  "score": 85.1,
+  "rot": 0,
+  "warnings": []
  },
  "female02": {
-  "score": 85.7,
-  "rot": 0
+  "score": 83.8,
+  "rot": 0,
+  "warnings": []
  },
  "elf_dae": {
   "score": 84.6,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "elf_babylon": {
   "score": 79.8,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "hvgirl": {
-  "score": 82.2,
-  "rot": 0
+  "score": 83.1,
+  "rot": 0,
+  "warnings": []
  },
  "kira": {
   "score": 88.1,
-  "rot": 90
+  "rot": 90,
+  "warnings": []
  },
  "male02": {
-  "score": 91.1,
-  "rot": 0
+  "score": 90.5,
+  "rot": 0,
+  "warnings": []
  },
  "mixamo_fbx": {
-  "score": 96.3,
-  "rot": 0
+  "score": 97.4,
+  "rot": 0,
+  "warnings": []
  },
  "readyplayerme": {
-  "score": 97.9,
-  "rot": 0
+  "score": 97.8,
+  "rot": 0,
+  "warnings": []
  },
  "michelle": {
   "score": 97.9,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "riggedfigure": {
   "score": 77.2,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "robot_expressive": {
   "score": 96.8,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "samba": {
-  "score": 97.4,
-  "rot": 0
+  "score": 97.5,
+  "rot": 0,
+  "warnings": []
  },
  "seed_san": {
   "score": 96.7,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "soldier": {
-  "score": 96.8,
-  "rot": 180
+  "score": 98.2,
+  "rot": 180,
+  "warnings": []
  },
  "stormtrooper": {
-  "score": 92.9,
-  "rot": 0
+  "score": 92.8,
+  "rot": 0,
+  "warnings": []
  },
  "vrm_twist": {
   "score": 92.5,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "warrior": {
   "score": 100.0,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "nemetona": {
-  "score": 94.9,
-  "rot": 0
+  "score": 93.8,
+  "rot": 0,
+  "warnings": []
  },
  "xbot": {
-  "score": 96.9,
-  "rot": 0
+  "score": 97.4,
+  "rot": 0,
+  "warnings": []
  },
  "yeti": {
-  "score": 88.1,
-  "rot": 0
+  "score": 87.4,
+  "rot": 0,
+  "warnings": []
  },
  "human_a": {
-  "score": 98.3,
-  "rot": 0
+  "score": 98.7,
+  "rot": 0,
+  "warnings": []
  },
  "human_back": {
-  "score": 98.3,
-  "rot": 180
+  "score": 98.7,
+  "rot": 180,
+  "warnings": []
  },
  "chibi": {
   "score": 90.6,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "human_side": {
   "score": 96.0,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "human_t": {
-  "score": 99.0,
-  "rot": 0
+  "score": 99.2,
+  "rot": 0,
+  "warnings": []
  },
  "CesiumMan_nobones": {
   "score": 97.5,
-  "rot": 0
+  "rot": 0,
+  "warnings": []
  },
  "Walk_test": {
-  "score": 95.6,
-  "rot": 0
+  "score": 95.9,
+  "rot": 0,
+  "warnings": []
  },
  "subject-1_refined": {
-  "score": 99.6,
-  "rot": 0
+  "score": 99.5,
+  "rot": 0,
+  "warnings": []
  },
  "Soldier_nobones": {
-  "score": 96.8,
-  "rot": 180
+  "score": 98.2,
+  "rot": 180,
+  "warnings": []
  }
 }

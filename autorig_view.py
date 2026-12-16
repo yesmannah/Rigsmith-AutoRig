@@ -132,12 +132,26 @@ class Viewport(OpenGLFrame):
         self.jaxis = None        # axis arrow / ring being dragged / hovered (0 X, 1 Y, 2 Z)
         self.jgroup = set()      # double-click: the selected joint with all joints below it
         self.gizmo = "move"      # W: move arrows, E: rotation rings
+        self.gizmo_frac = 0.12   # gizmo size as a share of the viewport height
         self._jtree = None
         self._undo, self._redo = [], []  # joint position history (Ctrl+Z / Ctrl+Shift+Z)
         self._before = None
         self.on_edit = None      # called with the viewport after a joint moved / was selected
         self.playing = False
         self._play_job = None
+        self.speed = 1.0         # playback speed (0.25 - 2)
+        self.loop = None         # (first, last) frame range played in a loop, or None for the whole clip
+        self._acc = 0.0
+        # weight painting (after rigging): left drag paints the weight of paint_bone
+        self.paint = False
+        self.paint_bone = None
+        self.paint_mode = "add"  # add / subtract / smooth
+        self.brush_px = 40
+        self.brush_strength = 0.5
+        self.on_paint = None     # called after each stroke
+        self._brush_at = None
+        self._pw = None          # dense painted weights (vertices x bones)
+        self._paint_undo = []
         self._pending = False
         self.view_name = "persp"
         self.lock_view = False   # Front / Back / ... views: left drag pans instead of orbiting
@@ -255,16 +269,33 @@ class Viewport(OpenGLFrame):
         self.request()
         self._changed()
 
+    def next_frame(self, k=1):
+        """frame k steps ahead, wrapping inside the loop range (or the whole clip)"""
+        n = self.n_frames
+        a, b = self.loop if self.loop else (0, n - 1)
+        a, b = max(0, min(a, n - 1)), max(0, min(b, n - 1))
+        if b < a:
+            a, b = b, a
+        f = self.frame + k
+        if f < a or f > b:
+            f = a + (f - a) % (b - a + 1)
+        return f
+
     def play(self, fps=30):
-        if not self.has_rig or self.playing or self.edit:
+        if not self.has_rig or self.playing or self.edit or self.paint:
             return
         self.playing = True
         step = max(1, int(1000 / fps))
+        self._acc = 0.0
 
         def tick():
             if not self.playing:
                 return
-            self.set_frame(self.frame + 1)
+            self._acc += self.speed
+            k = int(self._acc)
+            self._acc -= k
+            if k:
+                self.set_frame(self.next_frame(k))
             self._play_job = self.after(step, tick)
         tick()
         self._changed()
@@ -520,7 +551,18 @@ class Viewport(OpenGLFrame):
         return i if d[i] <= r else None
 
     def _gizmo_len(self):
-        return 0.09 * self.size
+        """arrow / ring size in world units: a fixed share (gizmo_frac) of the viewport height at the
+        selected joint, so the gizmo looks the same size however far the camera is"""
+        h = max(self.winfo_height(), 1)
+        if self.persp:
+            p = self.model["jpos"][self.jsel].astype(float) if self.jsel is not None else self.target
+            r, u, f = self._basis()
+            eye = self.target - f * self.dist
+            depth = max(float((p - eye) @ f), self.size * 0.01)
+        else:
+            depth = self.dist
+        visible = 2 * depth * math.tan(math.radians(20))  # world height of the view at that depth
+        return self.gizmo_frac * visible
 
     def _ring(self, a, n=64):
         """rotation ring around world axis a, centred on the selected joint"""
@@ -567,6 +609,18 @@ class Viewport(OpenGLFrame):
         return best
 
     def _press(self, e, mode):
+        if mode == "rot" and self.paint and self._pw is not None and not (e.state & 0x20000 or e.state & 0x0008):
+            if e.state & 0x0004:  # Ctrl+click: pick the bone under the mouse
+                self.pick_paint_bone(e.x, e.y)
+                return
+            if self.paint_bone is not None:
+                self._paint_undo.append(self._pw.copy())
+                del self._paint_undo[:-15]
+                self._read_depth()
+                self._drag = ("paint", e.x, e.y)
+                self._paint_at(e.x, e.y)
+                self.focus_set()
+                return
         if mode == "rot" and self.edit:
             a = self._pick_axis(e.x, e.y)
             if a is not None and self._pick(e.x, e.y, r=7) is None:
@@ -593,6 +647,12 @@ class Viewport(OpenGLFrame):
         self.focus_set()
 
     def _release(self, e):
+        if self._drag and self._drag[0] == "paint":
+            self._drag = None
+            self._depth = None
+            if self.on_paint:
+                self.on_paint(self)
+            return
         was = self._drag and self._drag[0] in ("axis", "ring")
         if self._drag and self._drag[0] in ("joint", "axis", "ring") and self.can_edit:
             self._record(self._before)
@@ -606,6 +666,9 @@ class Viewport(OpenGLFrame):
             self._hover(e)
 
     def _hover(self, e):
+        if self.paint:
+            self._brush_at = (e.x, e.y)
+            self.request()
         if self.edit and not self._drag:
             a = self._pick_axis(e.x, e.y)
             if a is not None and self._pick(e.x, e.y, r=7) is not None:
@@ -690,6 +753,10 @@ class Viewport(OpenGLFrame):
         mode, x0, y0 = self._drag
         dx, dy = e.x - x0, e.y - y0
         self._drag = (mode, e.x, e.y)
+        if mode == "paint":
+            self._brush_at = (e.x, e.y)
+            self._paint_at(e.x, e.y)
+            return
         if mode == "ring":
             S, _ = self._project(self.model["jpos"][self.jsel][None].astype(float))
             cx_, cy_ = S[0]
@@ -892,6 +959,8 @@ class Viewport(OpenGLFrame):
             GL.glDisableClientState(GL.GL_VERTEX_ARRAY)
         if self.show_bones and hd is not None:
             self._bones(hd, tl, m["parent"])
+        if self.paint and self._brush_at is not None:
+            self._brush_circle(w, h)
 
     # elbows and knees bend around fixed rig axes (as in the test animations):
     # elbow: forearm swings to the front (around Z), knee: shin swings back (around X)
@@ -1024,3 +1093,219 @@ class Viewport(OpenGLFrame):
         GL.glEnd()
         GL.glEnable(GL.GL_DEPTH_TEST)
         GL.glEnable(GL.GL_LIGHTING)
+
+    # ------------------------------------------------------------ weight painting
+    def start_paint(self):
+        """dense weights from the model (skinned vertices only); True when painting is possible"""
+        m = self.model
+        if not self.has_rig or "names" not in m:
+            return False
+        nb = len(m["names"])
+        N = len(m["V"])
+        nsk = int(m["nskin"]) if "nskin" in m else N
+        sidx, sw = m["sidx"], m["sw"]
+        pw = np.zeros((N, nb), np.float32)
+        rows = np.repeat(np.arange(N), sidx.shape[1])
+        cols = sidx.reshape(-1)
+        ok = cols < nb
+        np.add.at(pw, (rows[ok], cols[ok]), sw.reshape(-1)[ok])
+        skin = np.zeros(N, bool)
+        skin[:nsk] = True
+        skin &= pw.sum(1) > 0
+        self._pw, self._skin, self._nsk = pw, skin, nsk
+        T = m["T"].astype(np.int64)
+        E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
+        self._edges = np.unique(np.sort(E, 1), axis=0)
+        self._paint_undo = []
+        self._pal_wc = m["WC"].copy()
+        self._heat()
+        return True
+
+    def stop_paint(self):
+        if self._pw is not None and "WC" in (self.model or {}):
+            self.model["WC"] = self._palette_colors()
+        self.paint = False
+        self._brush_at = None
+        self.request()
+
+    def set_paint_bone(self, i):
+        self.paint_bone = i
+        self._heat()
+        self.request()
+
+    def pick_paint_bone(self, x, y):
+        S, _ = self._project(self.model["V"])
+        d = np.hypot(S[:, 0] - x, S[:, 1] - y)
+        d[~self._skin] = np.inf
+        v = int(np.argmin(d))
+        if d[v] < 30:
+            self.set_paint_bone(int(np.argmax(self._pw[v])))
+            if self.on_paint:
+                self.on_paint(self)
+
+    def paint_undo(self):
+        if self._paint_undo:
+            self._pw = self._paint_undo.pop()
+            self._sync(np.nonzero(self._skin)[0])
+            if self.on_paint:
+                self.on_paint(self)
+            return True
+        return False
+
+    @property
+    def weights_changed(self):
+        return bool(self._paint_undo)
+
+    def _palette_colors(self):
+        from_pw = self._pw
+        nb = from_pw.shape[1]
+        pal = PALETTE[np.arange(nb) % len(PALETTE)]
+        C = from_pw @ pal
+        C[~self._skin] = 0.55
+        return np.ascontiguousarray(C, np.float32)
+
+    def _heat(self):
+        """paint colours: weight of the chosen bone, blue (0) - green - red (1)"""
+        if self._pw is None or self.paint_bone is None:
+            if self._pw is not None:
+                self.model["WC"] = self._palette_colors()
+            return
+        w = self._pw[:, self.paint_bone]
+        C = np.empty((len(w), 3), np.float32)
+        C[:, 0] = np.clip(2 * w - 0.5, 0, 1) + 0.12
+        C[:, 1] = np.clip(1 - np.abs(2 * w - 1), 0, 1) * 0.85 + 0.1
+        C[:, 2] = np.clip(1 - 2 * w, 0, 1) * 0.9 + 0.15
+        C[~self._skin] = 0.4
+        self.model["WC"] = np.ascontiguousarray(np.clip(C, 0, 1), np.float32)
+
+    def _read_depth(self):
+        """depth buffer of the current view (vertices hidden behind others are not painted)"""
+        try:
+            self.tkMakeCurrent()
+            self._redraw()
+            w, h = max(self.winfo_width(), 1), max(self.winfo_height(), 1)
+            z = GL.glReadPixels(0, 0, w, h, GL.GL_DEPTH_COMPONENT, GL.GL_FLOAT)
+            self._depth = np.frombuffer(z, np.float32).reshape(h, w)[::-1]
+        except Exception:
+            self._depth = None
+
+    def _paint_at(self, x, y):
+        m = self.model
+        V = m["V"]
+        S, z = self._project(V)
+        r = float(self.brush_px)
+        d = np.hypot(S[:, 0] - x, S[:, 1] - y)
+        c = np.nonzero((d < r) & self._skin)[0]
+        if not len(c):
+            return
+        if getattr(self, "_depth", None) is not None:
+            hgt, wid = self._depth.shape
+            xi = np.clip(S[c, 0].astype(int), 0, wid - 1)
+            yi = np.clip(S[c, 1].astype(int), 0, hgt - 1)
+            zw = (z[c] + 1) / 2
+            vis = zw <= self._depth[yi, xi] + 2e-3
+            c = c[vis]
+            if not len(c):
+                return
+        f = (1 - (d[c] / r) ** 2) ** 2 * float(self.brush_strength) * 0.35
+        b = self.paint_bone
+        pw = self._pw
+        if self.paint_mode == "smooth":
+            E = self._edges
+            inc = np.zeros(len(V), bool)
+            inc[c] = True
+            sel = inc[E[:, 0]] | inc[E[:, 1]]
+            Es = E[sel]
+            acc = np.zeros((len(V), pw.shape[1]), np.float32)
+            cnt = np.zeros(len(V), np.float32)
+            np.add.at(acc, Es[:, 0], pw[Es[:, 1]])
+            np.add.at(acc, Es[:, 1], pw[Es[:, 0]])
+            np.add.at(cnt, Es[:, 0], 1)
+            np.add.at(cnt, Es[:, 1], 1)
+            avg = acc[c] / np.maximum(cnt[c], 1)[:, None]
+            k = (f * 2)[:, None]
+            pw[c] = pw[c] * (1 - k) + avg * k
+        else:
+            w = pw[c, b].copy()
+            new = w + f * (1 - w) if self.paint_mode == "add" else w * (1 - f)
+            rest = 1 - w
+            others = pw[c].copy()
+            others[:, b] = 0
+            has = rest > 1e-6
+            scale = np.where(has, (1 - new) / np.maximum(rest, 1e-6), 0)
+            others *= scale[:, None]
+            if self.paint_mode == "subtract":
+                # nothing else to take the weight: give it to the parent bone
+                p = int(m["parent"][b]) if b < len(m["parent"]) else -1
+                if p >= 0:
+                    others[~has, p] += (w - new)[~has]
+            others[:, b] = new
+            pw[c] = others
+        self._sync(c)
+
+    def _sync(self, c):
+        """4 strongest weights per vertex (as in the exported file) -> skinning data and colours"""
+        m = self.model
+        pw = self._pw
+        nb = pw.shape[1]
+        sub = pw[c]
+        if nb > 4:
+            keep = np.argpartition(-sub, 4, axis=1)[:, :4]
+        else:
+            keep = np.tile(np.arange(nb), (len(c), 1))
+        kw = np.take_along_axis(sub, keep, 1)
+        kw[kw < 0.01] = 0
+        s = kw.sum(1, keepdims=True)
+        kw = np.where(s > 0, kw / np.maximum(s, 1e-9), 0)
+        sub[:] = 0
+        np.put_along_axis(sub, keep, kw, 1)
+        pw[c] = sub
+        K = m["sidx"].shape[1]
+        idx = np.full((len(c), K), nb, np.int64)
+        ww = np.zeros((len(c), K), np.float32)
+        idx[:, :min(4, K)] = keep[:, :min(4, K)]
+        ww[:, :min(4, K)] = kw[:, :min(4, K)]
+        empty = ww.sum(1) <= 0
+        idx[empty, 0], ww[empty, 0] = nb, 1
+        m["sidx"][c] = idx
+        m["sw"][c] = ww
+        self._heat()
+        self._posed = None
+        self.request()
+
+    def paint_export(self):
+        """(names, idx (N, 4), w (N, 4)) of the skinned vertices, for the engine"""
+        m = self.model
+        n = self._nsk
+        pw = self._pw[:n]
+        nb = pw.shape[1]
+        keep = np.argsort(-pw, 1)[:, :4] if nb >= 4 else np.argsort(-pw, 1)
+        w = np.take_along_axis(pw, keep, 1).astype(np.float32)
+        idx = keep.astype(np.int32)
+        idx[w <= 0] = -1
+        return np.array([str(x) for x in m["names"]]), idx, w
+
+    def _brush_circle(self, w, h):
+        x, y = self._brush_at
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glPushMatrix()
+        GL.glLoadIdentity()
+        GL.glOrtho(0, w, h, 0, -1, 1)
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glPushMatrix()
+        GL.glLoadIdentity()
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glDisable(GL.GL_LIGHTING)
+        GL.glLineWidth(1.5)
+        col = {"add": (1.0, 0.85, 0.3), "subtract": (0.45, 0.7, 1.0), "smooth": (0.8, 0.8, 0.8)}[self.paint_mode]
+        GL.glColor4f(*col, 0.9)
+        GL.glBegin(GL.GL_LINE_LOOP)
+        for t in np.linspace(0, 2 * np.pi, 48, endpoint=False):
+            GL.glVertex2f(x + self.brush_px * math.cos(t), y + self.brush_px * math.sin(t))
+        GL.glEnd()
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_LIGHTING)
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glPopMatrix()
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glPopMatrix()

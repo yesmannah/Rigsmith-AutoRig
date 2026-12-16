@@ -11,3 +11,5 @@ samples/rigged/
 build/
 dist/
 *.spec.bak
+test/regress_run*.log
+*.spec

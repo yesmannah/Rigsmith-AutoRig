@@ -13,7 +13,7 @@ and exports FBX/GLB files that are ready to use in Unity or Unreal.
 
 ### GUI
 Double-click the **`AutoRig` shortcut** (AutoRig.lnk): only the program window opens, with no command prompt.
-You can also open `AutoRig.pyw` directly (it runs with pythonw). If you move the folder, the shortcut's path breaks: use `AutoRig.pyw` or create the shortcut again.
+You can also open `AutoRig.pyw` directly (it runs with pythonw), or build a stand-alone **AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC, only Blender). If you move the folder, the shortcut's path breaks: use `AutoRig.pyw` or create the shortcut again.
 To see the log while developing, run:
 ```powershell
 python autorig.py
@@ -28,13 +28,33 @@ python autorig.py
    - Display: **Bones / Joints** (orange lines = bones, blue dots = joints, shown through the mesh), **Weights** (each vertex in the colour of the bone that moves it most), Mesh, Wire.
    - **▧ Preview Image**: shows the rendered rest pose and test pose in a new window.
    - **▶ Test Animation**: opens a 3D player window with 11 test animations: Bend Test, Idle, Walk, Run, Jump, Sit Down, Squat, Wave, Dance, Punch, Kick. Pick one in the list on the left (↑ / ↓ switch, Space = play/pause, slider = frame). Walk, Run and Jump have root motion: the character really travels forward (the Hips bone moves), and the view zooms out to show the whole path. **🎥 Follow** keeps the camera on the character instead.
-   - **✥ Edit Joints**: if a joint is in the wrong place, turn this on and click a blue dot: its name stays next to it, and clicking an empty spot deselects it. Hovering any dot shows its name. Drag the dot to move it in the plane facing the camera, or drag one of its arrows (X red, Y green, Z blue) to move it along that axis only. Pink arcs at the elbows and knees show which way they bend: the see-through pink line is the forearm / shin when bent (forearms swing to the front, shins to the back). **🔒 Lock** (view toolbar) keeps the Front / Back / Right / Left / Top / Bottom views fixed while you edit: left drag pans instead of turning the camera (Persp still orbits). Pressing **Detect Joints** on a rig result goes back to joint editing with the joints exactly as you last placed them; for a fresh detection press Back to Unrigged first. **W** shows the move arrows, **E** shows rotation rings: drag a ring to turn every joint below the selected one around X / Y / Z, pivoting on the selected joint (for example select the shoulder and turn the whole arm). **Double-click** a dot to select it together with all joints below it (orange); moving it then moves the whole chain. **Mirror L/R** moves the matching joint on the other side, and **Reset Joints** puts them all back. While editing, **Ctrl+Z** undoes a joint move and **Ctrl+Shift+Z** (or Ctrl+Y) redoes it; outside Edit Joints these keys do nothing. **▶ Auto Rig with These Joints** (or Auto Rig in the toolbar) builds the bones at your joints and computes the skinning; automatic detection is skipped. This also works on a rig result, to fix it and rig again.
+   - **✥ Edit Joints**: if a joint is in the wrong place, turn this on and click a blue dot: its name stays next to it, and clicking an empty spot deselects it. Hovering any dot shows its name. Drag the dot to move it in the plane facing the camera, or drag one of its arrows (X red, Y green, Z blue) to move it along that axis only. Pink arcs at the elbows and knees show which way they bend: the see-through pink line is the forearm / shin when bent (forearms swing to the front, shins to the back). **🔒 Lock** (view toolbar) keeps the Front / Back / Right / Left / Top / Bottom views fixed while you edit: left drag pans instead of turning the camera (Persp still orbits). Pressing **Detect Joints** on a rig result goes back to joint editing with the joints exactly as you last placed them; for a fresh detection press Back to Unrigged first. **W** shows the move arrows, **E** shows rotation rings: drag a ring to turn every joint below the selected one around X / Y / Z, pivoting on the selected joint (for example select the shoulder and turn the whole arm). **Double-click** a dot to select it together with all joints below it (orange); moving it then moves the whole chain. **Mirror L/R** moves the matching joint on the other side, and **Reset** puts them all back. **Save… / Load…** store the joint positions in a file and load them onto another model (fitted to its height and position), handy for a series of similar characters. **Size** sets how big the move arrows and rotation rings are: they keep that size on screen whatever the zoom. While editing, **Ctrl+Z** undoes a joint move and **Ctrl+Shift+Z** (or Ctrl+Y) redoes it; outside Edit Joints these keys do nothing. **▶ Auto Rig** in the edit bar (or in the toolbar) builds the bones at your joints and computes the skinning; automatic detection is skipped. This also works on a rig result, to fix it and rig again.
 7. If it looks right, press **⭳ Save Result** (Ctrl+S). A window asks for the folder and the file formats (FBX, GLB, BLEND, any combination), shows the files that will be written, and saves them when you press Save. The last folder is remembered.
    If not, **↶ Back to Unrigged** discards the result and shows the model as before rigging, so you can change the orientation or settings and rig again.
 
 **🗋 New** (Ctrl+N) clears the model, output folder, viewport and result to start over. The program also starts empty every time.
 
 **Export Animations** under Validation adds the test animations chosen with **Choose…** to the exported file, one take (FBX) or animation (GLB) per clip. The choice applies when you rig.
+
+**Extra Bones** (Rigging) adds optional bones when you rig. All are off by default, which gives a plain Mixamo / Humanoid skeleton.
+- **Twist Bones**: `LeftArmTwist` / `LeftForeArmTwist` (and Right). The forearm keeps its shape when the hand turns instead of collapsing like a candy wrapper. They follow the arm and hand through constraints, so animations need no keys for them.
+- **Face Bones**: `Jaw`, `LeftEye`, `RightEye` under Head. Eyeballs modelled as separate pieces get the eye bones' weight; the jaw takes the lower face.
+- **Hair / Cape Chains**: long hair, ponytails, capes and tails hanging behind the body get a chain of 2–6 bones each (`HairA1…`, `Cape1…`, `Tail1…`), ready for jiggle / physics in the engine.
+
+**🖌 Paint Weights** (viewport toolbar, on a rig result): pick a bone in the list (or Ctrl+click the mesh for the bone that moves that spot most) and drag on the mesh. **Add / Subtract / Smooth**, **Radius** and **Strength** set the brush; only the front surface is painted. The selected bone's weight is shown as a heat map. Alt+drag orbits, ↶ or Ctrl+Z undoes a stroke. **✔ Apply** writes the painted weights into the rig result (4 bones per vertex, normalized); then Save Result saves them. The quality score is not recomputed after painting.
+
+**Test Animation window**
+- **¼× ½× 1× 2×** play the clip slower or faster.
+- **[ In** / **Out ]** set a loop range at the current frame (keys `[` and `]`); **⟲ All** loops the whole clip again.
+- **＋ Load Animation…** retargets an animation file onto the rig: Mixamo FBX (with or without skin), other FBX / GLB rigs with Mixamo, Unreal-mannequin or common bone names, or BVH motion capture. It appears in the list as a new clip and is saved into the rig result (exported with the other clips).
+
+**Save Result** also has:
+- **Target engine**: *Unity / Generic* (as before) or *Unreal Engine* (adds a `root` bone at the origin above Hips and moves the forward travel of Walk / Run / Jump onto it, as Unreal's root motion expects).
+- **Animations in place**: removes the forward travel from Hips, so the character walks / runs on the spot (sway and bounce are kept).
+
+**☰ Batch** rigs many models one after another with the current settings (no joint editing): add files or a folder (or drop them on the window), choose an output folder (empty: a `rigged` folder next to each model), press Start. Each row shows the stage, quality score and time; Stop cancels after the current step.
+
+The **▾** next to Character Model lists recently opened models. While Detect Joints or Auto Rig runs, the status bar shows the elapsed time; **Esc** (or ■ Stop) cancels it.
 
 The 3D viewport and drag and drop need extra libraries. Without them the viewport shows install instructions.
 ```powershell
@@ -65,7 +85,16 @@ Given a folder, it processes every model in it.
 | `--detect-only` | Only detects the joints and writes `<name>_joints.json` (edit it, then rig with `--joints`) |
 | `--fingers 5\|3\|0` | Finger bones per hand: 5 (default), 3 (thumb, index, middle) or none |
 | `--no-fingers` | Creates no finger bones (the hand moves with the Hand bone only) |
+| `--twist` / `--face` / `--chains` | Extra bones: forearm and upper-arm twist, jaw + eyes, hair / cape / tail chains |
+| `--preset unity\|unreal` | Unreal adds a `root` bone that carries the root motion |
+| `--in-place` | Removes the forward travel from the exported Walk / Run / Jump |
 | `--blender path` | Sets the Blender path explicitly |
+
+The engine can also work on a rig result (`.blend` written by AutoRig) directly. This is what Load Animation, Paint Weights and the Unreal / in-place save use:
+```powershell
+blender -b --factory-startup -P autorig_core.py -- --rigged hero_rigged.blend --retarget "Samba Dancing.fbx" --formats fbx,glb --outdir out
+```
+`--set-weights weights.npz` writes painted weights, `--preset unreal` / `--in-place` re-export, `--dest-only` leaves the .blend unchanged.
 
 ## Output
 - `name_rigged.fbx / .glb / .blend`: the rigged model
@@ -86,6 +115,7 @@ Hips ─ Spine ─ Spine1 ─ Spine2 ─ Neck ─ Head
      └─ RightUpLeg ─ RightLeg ─ RightFoot ─ RightToeBase
 ```
 In Unity, set the Rig to **Humanoid**: the bones, fingers included, are mapped automatically and Mixamo animations can be retargeted.
+Optional extra bones (Extra Bones): `LeftArmTwist` / `LeftForeArmTwist` (and Right) under the arm bones, `Jaw` / `LeftEye` / `RightEye` under Head, hair / cape / tail chains under the spine or head, and with the Unreal preset a `root` bone above Hips. Humanoid ignores the extra bones (they keep working as Generic transforms).
 
 **Finger Bones** chooses 5 Fingers, 3 Fingers or None (press Detect Joints again after changing it). With 3 fingers a hand gets thumb, index and middle; on a hand modelled with 4 fingers, index takes over index + middle and middle takes over ring + pinky, so the whole hand still deforms. With 5, every hand gets all 5 fingers. Finger bones are fitted to hands whose fingers are modelled apart. When the surface analysis misses fingers (low-poly fingers, or fingers built from loose segments as on robots and armour), the hand is looked at through the palm: past the webs each finger is its own silhouette, and its joints are placed on a straight line through it. The thumb is told apart because it leaves the palm plane. Fingers that are joined in the mesh get 5 fingers laid out over the hand; hands with too little mesh to measure (blob or box hands) get 5 fingers laid out from the hand bone. When fingers are found on one hand only and symmetry is on, they are mirrored to the other hand. Four-fingered characters (thumb + 3) get thumb, index, middle and ring.
 
@@ -112,6 +142,7 @@ In Unity, set the Rig to **Humanoid**: the bones, fingers included, are mapped a
    - `auto`: Bone Heat first; vertices that get no weight are filled in with the voxel method.
    - Distances are measured from the surface of the body part (the bone axis minus 0.7 × the thickness at the bone's middle), not from the bone axis. So vertices of thick parts such as a big head or torso are not taken by a thin arm bone next to them. The factor can be changed with the `AUTORIG_THICK_K` environment variable.
    - Hands are handled separately: each hand vertex is assigned to the nearest finger along the surface from the finger centre lines, and its weight is split only between that finger's bones and the Hand bone. So fingers that touch do not share weights.
+   - **Knees and ankles**: the weight moves from thigh to shin (and shin to foot) across an even band centred on the joint, and leg pieces (armour plates, boots, trouser legs) lose small stray weights from the spine, hips or the other leg. Uneven blends there made the mesh crumple when sitting or squatting. Each change is checked on simulated sitting / squatting legs and kept only if fewer edges stretch (the mild bend used by validation must not get worse).
    - In all methods the weights are smoothed along the mesh surface, limited to 4 bones per vertex and normalized (game engine compatible).
 6. **Validation**: a test pose (bent limbs, curled fingers) is applied, and the share of edges that stretch or shrink abnormally gives a deformation score. The skeleton's proportions are then compared to a human (hip height, torso length, arm and leg length, arms hanging down). If they are off, a warning is added and the quality score is capped at 60. The deformation score alone cannot catch "bones in the wrong place that still move cleanly".
 
@@ -132,9 +163,11 @@ Models downloaded from the three.js examples, Khronos glTF samples, Babylon.js a
 
 | Group | Models | Result |
 |---|---|---|
-| Full-body T/A-pose characters (16) | archer 98.4, brainstem 85.8, cesiumman 97.5, hvgirl 76.2*, michelle 98.1, mixamo 96.3, readyplayerme 98.5, riggedfigure 77.2, robot_expressive 96.8, samba 97.4, seed_san 96.7, soldier 93.9*, stormtrooper 92.9, vrm_twist 92.5, warrior 100.0, xbot 96.9 | all 16 fine |
-| Arms down / pedestal (3) | elf_dae 84.6, female02 85.5 (hand on hip), male02 91.1 | fine: arms found by surface tracing, pedestal split off |
-| Special models (5) | alien 100.0 (bust), kira 88.1 (seated character in a room scene), nemetona 94.9 (wolf and rock base), yeti 88.1 (monster), elf_babylon 81.3 (running chibi) | all rigged since round 3 (`warned5_fixed.png`) |
+| Full-body T/A-pose characters (16) | archer 100.0, brainstem 85.1, cesiumman 97.5, hvgirl 83.1*, michelle 97.9, mixamo 97.4, readyplayerme 97.8, riggedfigure 77.2, robot_expressive 96.8, samba 97.5, seed_san 96.7, soldier 98.2*, stormtrooper 92.8, vrm_twist 92.5, warrior 100.0, xbot 97.4 | all 16 fine |
+| Arms down / pedestal (3) | elf_dae 84.6, female02 83.8 (hand on hip), male02 90.5 | fine: arms found by surface tracing, pedestal split off |
+| Special models (5) | alien 100.0 (bust), kira 88.1 (seated character in a room scene), nemetona 93.8 (wolf and rock base), yeti 87.4 (monster), elf_babylon 79.8 (running chibi) | all rigged since round 3 (`warned5_fixed.png`) |
+
+Scores as of the knee / ankle weight clean-up (`python test/run_regression.py`, 31 / 33 within 1 point of the previous baseline; female02 −1.9 and nemetona −1.1, in exchange for much less crumpling when sitting: soldier 4.3% → 2.8% stretched edges at the deepest Sit Down frame, michelle 6.2% → 3.2%).
 
 \* Round 4 (facing check by the feet): soldier and hvgirl had been rigged facing backwards (bones mirrored, animations moving backwards). Both now face the front. hvgirl's skeleton is weaker this way round (its feet put the body centre 8% of the height off-centre); fix it with Edit Joints.
 
@@ -194,17 +227,25 @@ An armpit only counts when rays hit the torso at several consecutive points of t
 - Finger bones for joined fingers are an estimate from the hand's shape. The thumb is assumed to be at the front, as in a T/A-pose.
 - Equipment coming out of the back identically on both sides (symmetric wings) may not be recognised as equipment.
 - When the legs are hidden by a long skirt or robe, a proportion rule is used, which is less accurate.
-- Accessories such as hair, capes and tails are attached to the nearest bone. Jiggle (physics) bones need separate work.
-- No facial rig (expressions).
-- To improve quality further, 2D pose estimation on rendered images, or a learned model such as RigNet or UniRig, could be added to the joint estimation step.
+- Hair, capes and tails get bone chains only with **Hair / Cape Chains** on; the chains are found by shape (connected parts hanging far from the body, behind it). Short or tight hair gets none. Physics (jiggle) has to be set up in the engine.
+- Face bones are jaw and eyes only, placed by proportion when the eyes are not separate pieces. No blend shapes or facial expression rig.
+- Retargeting maps bones by name (Mixamo, Unreal mannequin, common names). Rigs with unusual names or a very different rest pose (not T/A) may retarget poorly. Finger motion is copied only when both rigs have finger bones.
+- The Unreal preset was checked for bone structure and root motion in Blender; it has not been imported into Unreal itself here.
+- A very low-poly or armoured character can still crease at the back of the hip when sitting deeply: linear skinning cannot keep volume at a 90° hip bend. Paint Weights can soften it.
+- Joint estimation uses geometry and proportion rules. A learned model (RigNet, UniRig, 2D pose estimation on renders) would need trained weights and a GPU runtime that this offline tool does not ship; it is not included.
 
 ## Files
 - `autorig.py`: GUI and command-line program
+- `autorig_engine.py`: finds Blender, builds engine commands, runs jobs, command-line mode (shared by the GUI and batch)
+- `autorig_batch.py`: the Batch window
 - `autorig_core.py`: rigging engine that runs inside Blender
+- `autorig_extras.py`: engine add-ons: twist / face / chain bones, Unreal root bone, in-place, animation retargeting, painted-weight import
 - `autorig_anim.py`: the test animation library (pure numpy). Every frame is solved for the whole body: hips with root motion, two-bone IK legs onto feet that stay planted and roll heel → toe (no foot sliding; the hips drop smoothly when a leg would over-stretch), arms aimed with a proper elbow plane, FK spine / head / fingers. Clips: walk and run cycles with counter-rotating chest and arm swing, a forward jump (crouch, arm swing, take-off, tuck, landing absorb), sit on a chair, squat, wave, a boxing jab-jab-cross, a front kick, and a 16-beat dance (step-touch with claps, disco points, an arm wave with a body roll, a jump-turn and a finishing pose). Works on any rig AutoRig builds (A or T pose, 0/3/5 fingers). The Bend Test (used by validation) is unchanged.
 - `autorig_view.py`: the GUI's 3D viewport (OpenGL; shows the mesh, bones, weights and test animation)
 - `AutoRig.lnk`: Windows shortcut (runs without a console, with an icon)
 - `AutoRig.pyw`: launcher script without a console
 - `autorig.ico`: program icon
+- `build_exe.ps1`: builds `dist\AutoRig\AutoRig.exe` with PyInstaller (a folder you can copy anywhere; Blender 3.6 still has to be installed)
 - `test/`: sample models and test results
+- `test/run_regression.py`: rigs every test model and compares the quality score, orientation and warnings with `test/regression_baseline.json` (`--quick` for a few models, `--update` to accept new results as the baseline)
 - `test/free/`: validation on 24 free characters (models, results, `validation_sheet.png`, the 5 special models in `warned5_fixed.png`, the wolf pose in `nemetona_wolf_pose.png`)
