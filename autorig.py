@@ -999,6 +999,7 @@ def gui(autorun=False):
             ed_joint.configure(text="no joint selected")
         ed_rerig.set_enabled((v.joints_changed or (state["joints"] is not None and not state["result"]))
                              and not state["busy"])
+        b_run.set_kind("normal" if (state["result"] and not v.joints_changed) else "primary")
 
     def edited_joints_file():
         """the shown joints (edited or not) as a --joints file, or None"""
@@ -1322,6 +1323,10 @@ def gui(autorun=False):
         b_det.set_enabled(not state["busy"] and has_model)
         # once the joints are found, the next step (Auto Rig) is the blue one
         b_det.set_kind("normal" if (state["joints"] or r) else "primary")
+        # after rigging, saving is the next step (Auto Rig turns blue again if joints are edited)
+        edited = bool(vw is not None and getattr(vw, "joints_changed", False))
+        b_run.set_kind("normal" if (r and not edited) else "primary")
+        b_save.set_kind("primary" if r else "normal")
         b_run.set_enabled(not state["busy"] and bool(state["joints"] or r))
         b_img.set_enabled(bool(r and r.get("preview") and os.path.isfile(r["preview"])))
         b_anim.set_enabled(bool(r) and vw is not None and state["model"] is not None and "anim" in state["model"])
