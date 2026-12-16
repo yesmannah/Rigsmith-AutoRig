@@ -28,6 +28,7 @@ import traceback
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import autorig_anim  # noqa: E402  (test animation library, next to this file)
+import autorig_extras  # noqa: E402  (optional bones, export options, retargeting)
 import bpy
 import bmesh
 from mathutils import Vector, Matrix
@@ -3646,6 +3647,7 @@ def write_view(path, objs, arm=None, names=None, Ws=None, frames=60, J=None, cli
                 D4[..., :3, :] = D
                 D4[..., 3, 3] = 1
                 A[:] = (M4 @ D4 @ Mi)[..., :3, :]
+                autorig_extras.twist_fix(arm, act, A)
                 if os.environ.get("AUTORIG_DEBUG"):  # the action must give the same pose
                     err = 0.0
                     for f in (0, n // 3, n - 1):
@@ -3713,6 +3715,19 @@ def parse_args():
     p.add_argument("--joints", help="re-rig with these joints (the *_rig.json written by a GUI run, edited)")
     p.add_argument("--turn", help="user rotation: 9 comma-separated numbers (row-major 3x3)")
     p.add_argument("--apose", action="store_true")
+    # optional rig parts
+    p.add_argument("--twist", action="store_true", help="add upper arm / forearm twist bones")
+    p.add_argument("--face", action="store_true", help="add Jaw, LeftEye, RightEye bones")
+    p.add_argument("--chains", action="store_true", help="add bone chains to hanging hair / capes / tails")
+    # export options
+    p.add_argument("--preset", default="unity", choices=["unity", "unreal", "generic"],
+                   help="unreal: adds a 'root' bone that carries the root motion")
+    p.add_argument("--in-place", action="store_true", help="remove the travel from walk / run / jump")
+    # tools on a finished rig (.blend from a rig run)
+    p.add_argument("--rigged", help="a *_rigged.blend: retarget / set weights / re-export it")
+    p.add_argument("--retarget", help="animation file (FBX, BVH, GLB) to copy onto --rigged")
+    p.add_argument("--set-weights", help="npz of painted weights for --rigged")
+    p.add_argument("--dest-only", action="store_true", help="with --rigged: do not save the changes into it")
     p.add_argument("--sample-style", default="human", choices=["human", "chibi"])
     a = p.parse_args(argv)
     if a.fingers == 0:
@@ -3939,6 +3954,17 @@ def rig(a):
             log(f"animal could not be rigged ({e}) -> kept as a static object")
             props = props + animal
 
+    if a.chains or a.face or a.twist:
+        if a.chains:
+            names, Ws = autorig_extras.add_chain_bones(arm, meshes, names, Ws, J, vox["H"])
+        if a.face:
+            names, Ws = autorig_extras.add_face_bones(arm, meshes, names, Ws, J, vox["H"])
+        if a.twist:
+            names, Ws = autorig_extras.add_twist_bones(arm, meshes, names, Ws)
+        write_weights(meshes, arm, names, Ws)
+    for k, o in enumerate(meshes):  # skinned meshes in the order of the weights (GUI weight painting)
+        o["autorig_skin"] = k
+
     stage("validate")
     report = validate(arm, meshes, Ws, vox["H"], outdir, base, not a.no_preview)
 
@@ -3958,6 +3984,10 @@ def rig(a):
         add_test_animation(arm, clips)
         log("test animations: " + ", ".join(dict(CLIPS)[k] for k in clips))
     a.test_anim = bool(clips)
+    if a.in_place and clips:
+        autorig_extras.make_in_place(arm)
+    if a.preset == "unreal":
+        autorig_extras.add_root_bone(arm)
     for o in props:  # static pieces follow the rig object, not a bone
         o.parent = arm
         o.matrix_parent_inverse = Matrix.Identity(4)
@@ -3991,9 +4021,12 @@ def rig(a):
 
 def main():
     a = parse_args()
+    autorig_extras.init(sys.modules[__name__])
     try:
         if a.make_sample:
             make_sample(os.path.abspath(a.make_sample), a.apose, a.sample_style)
+        elif a.rigged:
+            autorig_extras.tool(a)
         elif a.input and a.view_only:
             view_only(a)
         elif a.input:
