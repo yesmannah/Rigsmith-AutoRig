@@ -1,4 +1,4 @@
-# AutoRig: automatic humanoid rigging / skinning
+# Rigsmith AutoRig: automatic humanoid rigging / skinning
 
 Give it a modelled character mesh: it places bones inside the body automatically, computes the skinning (weights),
 and exports FBX/GLB files that are ready to use in Unity or Unreal.
@@ -12,8 +12,8 @@ and exports FBX/GLB files that are ready to use in Unity or Unreal.
 ## How to run
 
 ### GUI
-Double-click the **`AutoRig` shortcut** (AutoRig.lnk): only the program window opens, with no command prompt.
-You can also open `AutoRig.pyw` directly (it runs with pythonw), or build a stand-alone **AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC, only Blender). If you move the folder, the shortcut's path breaks: use `AutoRig.pyw` or create the shortcut again.
+Double-click the **`Rigsmith AutoRig` shortcut** (Rigsmith AutoRig.lnk): only the program window opens, with no command prompt.
+You can also open `Rigsmith AutoRig.pyw` directly (it runs with pythonw), or build a stand-alone **Rigsmith AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC, only Blender). If you move the folder, the shortcut's path breaks: use `Rigsmith AutoRig.pyw` or create the shortcut again.
 To see the log while developing, run:
 ```powershell
 python autorig.py
@@ -90,7 +90,7 @@ Given a folder, it processes every model in it.
 | `--in-place` | Removes the forward travel from the exported Walk / Run / Jump |
 | `--blender path` | Sets the Blender path explicitly |
 
-The engine can also work on a rig result (`.blend` written by AutoRig) directly. This is what Load Animation, Paint Weights and the Unreal / in-place save use:
+The engine can also work on a rig result (`.blend` written by Rigsmith AutoRig) directly. This is what Load Animation, Paint Weights and the Unreal / in-place save use:
 ```powershell
 blender -b --factory-startup -P autorig_core.py -- --rigged hero_rigged.blend --retarget "Samba Dancing.fbx" --formats fbx,glb --outdir out
 ```
@@ -240,12 +240,12 @@ An armpit only counts when rays hit the torso at several consecutive points of t
 - `autorig_batch.py`: the Batch window
 - `autorig_core.py`: rigging engine that runs inside Blender
 - `autorig_extras.py`: engine add-ons: twist / face / chain bones, Unreal root bone, in-place, animation retargeting, painted-weight import
-- `autorig_anim.py`: the test animation library (pure numpy). Every frame is solved for the whole body: hips with root motion, two-bone IK legs onto feet that stay planted and roll heel → toe (no foot sliding; the hips drop smoothly when a leg would over-stretch), arms aimed with a proper elbow plane, FK spine / head / fingers. Clips: walk and run cycles with counter-rotating chest and arm swing, a forward jump (crouch, arm swing, take-off, tuck, landing absorb), sit on a chair, squat, wave, a boxing jab-jab-cross, a front kick, and a 16-beat dance (step-touch with claps, disco points, an arm wave with a body roll, a jump-turn and a finishing pose). Works on any rig AutoRig builds (A or T pose, 0/3/5 fingers). The Bend Test (used by validation) is unchanged.
+- `autorig_anim.py`: the test animation library (pure numpy). Every frame is solved for the whole body: hips with root motion, two-bone IK legs onto feet that stay planted and roll heel → toe (no foot sliding; the hips drop smoothly when a leg would over-stretch), arms aimed with a proper elbow plane, FK spine / head / fingers. Clips: walk and run cycles with counter-rotating chest and arm swing, a forward jump (crouch, arm swing, take-off, tuck, landing absorb), sit on a chair, squat, wave, a boxing jab-jab-cross, a front kick, and a 16-beat dance (step-touch with claps, disco points, an arm wave with a body roll, a jump-turn and a finishing pose). Works on any rig Rigsmith AutoRig builds (A or T pose, 0/3/5 fingers). The Bend Test (used by validation) is unchanged.
 - `autorig_view.py`: the GUI's 3D viewport (OpenGL; shows the mesh, bones, weights and test animation)
-- `AutoRig.lnk`: Windows shortcut (runs without a console, with an icon)
-- `AutoRig.pyw`: launcher script without a console
+- `Rigsmith AutoRig.lnk`: Windows shortcut (runs without a console, with an icon)
+- `Rigsmith AutoRig.pyw`: launcher script without a console
 - `autorig.ico`: program icon
-- `build_exe.ps1`: builds `dist\AutoRig\AutoRig.exe` with PyInstaller (a folder you can copy anywhere; Blender 3.6 still has to be installed)
+- `build_exe.ps1`: builds `dist\Rigsmith AutoRig\Rigsmith AutoRig.exe` with PyInstaller (a folder you can copy anywhere; Blender 3.6 still has to be installed)
 - `test/`: sample models and test results
 - `test/run_regression.py`: rigs every test model and compares the quality score, orientation and warnings with `test/regression_baseline.json` (`--quick` for a few models, `--update` to accept new results as the baseline)
 - `test/free/`: validation on 24 free characters (models, results, `validation_sheet.png`, the 5 special models in `warned5_fixed.png`, the wolf pose in `nemetona_wolf_pose.png`)

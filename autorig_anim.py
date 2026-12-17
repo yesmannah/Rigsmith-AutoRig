@@ -1,4 +1,4 @@
-"""AutoRig test animations: procedural, foot-planted motion for the auto rig.
+"""Rigsmith AutoRig test animations: procedural, foot-planted motion for the auto rig.
 
 Pure numpy (no Blender) so it can be tested on its own. Every frame is solved as a whole
 body: the hips carry the root motion (walk / run / jump really travel), the legs are

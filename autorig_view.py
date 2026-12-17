@@ -1,5 +1,5 @@
 """
-AutoRig 3D viewport (tkinter + OpenGL)
+Rigsmith AutoRig 3D viewport (tkinter + OpenGL)
 
 Reads the .npz written by the engine (autorig_core.py --view) and shows the mesh, bones, weight colours and test animation.
 Coordinates are Blender world coordinates as they are (Z up, front -Y).

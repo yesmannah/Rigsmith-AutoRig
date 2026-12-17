@@ -1,11 +1,11 @@
 """
-AutoRig extras - runs INSIDE Blender, used by autorig_core.py.
+Rigsmith AutoRig extras - runs INSIDE Blender, used by autorig_core.py.
 
   * optional rig parts: twist bones (upper arm / forearm), face bones (jaw, eyes),
     chain bones for hanging parts (long hair, ponytail, cape, tail)
   * export options: Unreal root bone (root motion on 'root'), in-place animations
   * tools on a finished rig (.blend written by a rig run):
-      --retarget anim.fbx   copy an animation (Mixamo / BVH / UE mannequin / AutoRig names) onto the rig
+      --retarget anim.fbx   copy an animation (Mixamo / BVH / UE mannequin / Rigsmith AutoRig names) onto the rig
       --set-weights w.npz   replace the skin weights (painted in the GUI)
       re-export with other options (preset, in-place)
 """
@@ -443,7 +443,7 @@ ALIASES = {"hip": "Hips", "pelvis": "Hips", "chest": "Spine2", "upperchest": "Sp
 
 
 def map_name(n, targets):
-    """source bone name -> AutoRig bone name (or None)"""
+    """source bone name -> Rigsmith AutoRig bone name (or None)"""
     base = n.split(":")[-1].split("|")[-1]
     base = re.sub(r"^mixamorig\d*_?", "", base)
     if base in targets:
@@ -488,7 +488,7 @@ def _r3(m):
 def find_rig(name_hint="Hips"):
     arms = [o for o in bpy.data.objects if o.type == "ARMATURE" and name_hint in o.data.bones]
     if not arms:
-        raise core.RigError("no AutoRig armature in the file")
+        raise core.RigError("no Rigsmith AutoRig armature in the file")
     return arms[0]
 
 
@@ -531,7 +531,7 @@ def retarget(arm, path, max_frames=3000):
             smap[b.name] = t
     if "Hips" not in smap.values():
         raise core.RigError("the animation's skeleton has no recognisable hips bone "
-                            "(supported: Mixamo, BVH, Unreal mannequin and AutoRig names)")
+                            "(supported: Mixamo, BVH, Unreal mannequin and Rigsmith AutoRig names)")
     _log(f"retarget: {len(smap)} of {len(src.data.bones)} source bones matched "
          f"({len(tnames)} rig bones), action '{act_src.name}'")
     inv_t = {v: k for k, v in smap.items()}

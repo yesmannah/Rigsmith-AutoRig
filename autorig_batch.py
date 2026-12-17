@@ -1,5 +1,5 @@
 """
-AutoRig batch window: rigs a list of models one after another with the current settings
+Rigsmith AutoRig batch window: rigs a list of models one after another with the current settings
 (automatic joints, no editing) and shows each one's progress and quality score.
 """
 import os

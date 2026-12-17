@@ -1,5 +1,5 @@
 """
-AutoRig - automatic bone placement / rigging / skinning
+Rigsmith AutoRig - automatic bone placement / rigging / skinning
 
   GUI :  python autorig.py
   CLI :  python autorig.py model1.fbx model2.glb -o out --formats fbx,glb --skin voxel
@@ -56,8 +56,8 @@ def gui(autorun=False):
         try:
             import ctypes
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
-            # group under the AutoRig icon in the taskbar, not python
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AutoRig.App")
+            # group under the Rigsmith AutoRig icon in the taskbar, not python
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Rigsmith.AutoRig")
         except Exception:
             pass
 
@@ -96,7 +96,7 @@ def gui(autorun=False):
     FT = ("Segoe UI Semibold", 11)
     FM = ("Consolas", 9)
 
-    root.title("AutoRig")
+    root.title("Rigsmith AutoRig")
     root.configure(bg=C["bg"])
     root.geometry(f"{px(1280)}x{px(820)}")
     root.minsize(px(1000), px(640))
@@ -343,7 +343,7 @@ def gui(autorun=False):
     m = px(11)
     logo.create_polygon(m, 1, 2 * m - 1, m, m, 2 * m - 1, 1, m, fill=C["accent"], outline="")
     logo.create_polygon(m, px(7), 2 * m - px(7), m, m, 2 * m - px(7), px(7), m, fill=C["bg"], outline="")
-    tk.Label(top, text="AutoRig", bg=C["bg"], fg=C["bright"], font=FT).pack(side="left")
+    tk.Label(top, text="Rigsmith AutoRig", bg=C["bg"], fg=C["bright"], font=FT).pack(side="left")
     tk.Label(top, text="   Auto bones · Rigging · Skinning", bg=C["bg"], fg=C["dim"], font=F).pack(side="left")
     eng_txt = tk.Label(top, text="", bg=C["bg"], fg=C["text"], font=F)
     eng_txt.pack(side="right", padx=(0, px(14)))
@@ -1040,7 +1040,7 @@ def gui(autorun=False):
             return
         path = filedialog.asksaveasfilename(title="Save joints", defaultextension=".json",
                                             initialfile=os.path.splitext(os.path.basename(v_input.get()))[0] + "_joints.json",
-                                            filetypes=[("AutoRig joints", "*.json")])
+                                            filetypes=[("Rigsmith AutoRig joints", "*.json")])
         if not path:
             return
         base, hgt = _fit_frame(vw.model)
@@ -1054,14 +1054,14 @@ def gui(autorun=False):
     def load_joint_preset():
         if vw is None or not vw.can_edit:
             return
-        path = filedialog.askopenfilename(title="Load joints", filetypes=[("AutoRig joints", "*.json"), ("All files", "*.*")])
+        path = filedialog.askopenfilename(title="Load joints", filetypes=[("Rigsmith AutoRig joints", "*.json"), ("All files", "*.*")])
         if not path:
             return
         try:
             d = json.load(open(path, encoding="utf-8"))
             J = d["joints"]
         except Exception as e:
-            messagebox.showerror("Load joints", f"Not an AutoRig joints file.\n\n{e}")
+            messagebox.showerror("Load joints", f"Not a Rigsmith AutoRig joints file.\n\n{e}")
             return
         base, hgt = _fit_frame(vw.model)
         k = hgt / float(d.get("height") or hgt)
@@ -1290,7 +1290,7 @@ def gui(autorun=False):
         logbox.tag_configure(tag, foreground=col)
     logbox.configure(state="disabled")
 
-    def log(s, kind="info", cat="LogAutoRig"):
+    def log(s, kind="info", cat="LogRigsmith"):
         lvl = {"warn": "Warning: ", "err": "Error: "}.get(kind, "")
         logbox.configure(state="normal")
         for line in s.split("\n"):

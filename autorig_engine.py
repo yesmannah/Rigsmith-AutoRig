@@ -1,5 +1,5 @@
 """
-AutoRig engine front end: finds Blender, builds the engine command line, runs jobs, command-line mode.
+Rigsmith AutoRig engine front end: finds Blender, builds the engine command line, runs jobs, command-line mode.
 Used by the GUI (autorig.py), the batch window and the test scripts. No GUI code here.
 """
 import argparse
@@ -11,7 +11,7 @@ import shutil
 import subprocess
 import sys
 
-# frozen build (AutoRig.exe): the engine scripts sit next to the executable
+# frozen build (Rigsmith AutoRig.exe): the engine scripts sit next to the executable
 HERE = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
 CORE = os.path.join(HERE, "autorig_core.py")
 SETTINGS = os.path.join(os.path.expanduser("~"), ".autorig_settings.json")
@@ -143,7 +143,7 @@ def cli(argv):
             s.reconfigure(errors="replace")
         except Exception:
             pass
-    p = argparse.ArgumentParser(description="AutoRig - automatic humanoid rigging")
+    p = argparse.ArgumentParser(description="Rigsmith AutoRig - automatic humanoid rigging")
     p.add_argument("inputs", nargs="+", help="model files or folders")
     p.add_argument("-o", "--outdir", default=None, help="output folder (default: rigged/ next to the input file)")
     p.add_argument("--formats", default="fbx", help="one or more of fbx,glb,blend, comma separated")

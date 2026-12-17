@@ -1,5 +1,5 @@
 """
-AutoRig core - runs INSIDE Blender (background mode).
+Rigsmith AutoRig core - runs INSIDE Blender (background mode).
 
 Pipeline
   1. import      : load mesh (fbx/obj/glb/gltf/stl/ply/dae/blend), bake transforms

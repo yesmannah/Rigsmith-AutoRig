@@ -1,4 +1,4 @@
-"""Starts AutoRig (opens only the program window, no console). Double-click it or use the 'AutoRig' shortcut."""
+"""Starts Rigsmith AutoRig (opens only the program window, no console). Double-click it or use the 'Rigsmith AutoRig' shortcut."""
 import os
 import sys
 
