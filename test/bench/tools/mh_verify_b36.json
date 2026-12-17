@@ -1,0 +1,354 @@
+[
+ {
+  "name": "mh_male_average",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7298,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_average",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5905,
+  "had_rig": false
+ },
+ {
+  "name": "mh_androgynous_average",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.6594,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_child_9y",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.2182,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_child_8y",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.0791,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_child_10y_heavy",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.2893,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_child_9y_thin",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.1413,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_teen_15y",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.4659,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_teen_14y",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.3349,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_teen_16y_tall_thin",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7919,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_elderly_80y",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7046,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_elderly_85y",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5786,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_elderly_75y_obese",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7068,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_elderly_80y_thin_short",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.2235,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_very_thin",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7274,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_very_thin",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5918,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_obese",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7227,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_obese",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5875,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_obese_short",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.3696,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_very_muscular",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7284,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_very_muscular",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5899,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_bodybuilder_heavy",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7274,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_muscular_lean",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7298,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_very_tall",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 2.1427,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_very_tall",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 2.0759,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_very_short",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.3718,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_very_short",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.2335,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_long_legs",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.9145,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_long_legs",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 2.1901,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_short_legs",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5911,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_short_legs_heavy",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.4525,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_big_head",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.753,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_big_head_short",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.0075,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_small_head_extreme_tall",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 2.4083,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_long_arms_thin",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7298,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_short_arms",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5895,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_uncommon_proportions",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7274,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_ideal_proportions",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5993,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_african_tall_muscular",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 2.1461,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_asian_petite",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.2288,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_caucasian_middleaged_heavy",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.7334,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_curvy_wide_hips",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.5895,
+  "had_rig": false
+ },
+ {
+  "name": "mh_male_broad_shoulders_long_torso",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 1.8097,
+  "had_rig": false
+ },
+ {
+  "name": "mh_female_teen_16y_tall_long_legs_thin",
+  "ok": true,
+  "meshes": 1,
+  "vertices": 13380,
+  "height": 2.0524,
+  "had_rig": false
+ }
+]

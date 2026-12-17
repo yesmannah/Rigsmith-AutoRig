@@ -1,0 +1,310 @@
+[
+ {
+  "name": "mh_male_average",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_average\\mh_male_average.glb",
+  "notes": "gender=1.00 age=25y(0.500) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7297571200000004,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_average",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_average\\mh_female_average.glb",
+  "notes": "gender=0.00 age=25y(0.500) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.5905043533333334,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_androgynous_average",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_androgynous_average\\mh_androgynous_average.glb",
+  "notes": "gender=0.50 age=25y(0.500) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.6593766666666672,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_child_9y",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_child_9y\\mh_male_child_9y.glb",
+  "notes": "gender=1.00 age=9y(0.150) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.2181610316300002,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_child_8y",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_child_8y\\mh_female_child_8y.glb",
+  "notes": "gender=0.00 age=8y(0.131) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.079143047594667,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_child_10y_heavy",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_child_10y_heavy\\mh_male_child_10y_heavy.glb",
+  "notes": "gender=1.00 age=10y(0.169) muscle=0.50 weight=0.90 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.28932423013,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_child_9y_thin",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_child_9y_thin\\mh_female_child_9y_thin.glb",
+  "notes": "gender=0.00 age=9y(0.150) muscle=0.30 weight=0.10 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.1412524703835443,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_teen_15y",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_teen_15y\\mh_male_teen_15y.glb",
+  "notes": "gender=1.00 age=15y(0.277) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.4659342722200002,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_teen_14y",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_teen_14y\\mh_female_teen_14y.glb",
+  "notes": "gender=0.00 age=14y(0.254) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.3349177940239998,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_teen_16y_tall_thin",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_teen_16y_tall_thin\\mh_male_teen_16y_tall_thin.glb",
+  "notes": "gender=1.00 age=16y(0.299) muscle=0.50 weight=0.15 height=0.75 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.79185071785152,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_elderly_80y",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_elderly_80y\\mh_male_elderly_80y.glb",
+  "notes": "gender=1.00 age=80y(0.923) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7045815953546666,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_elderly_85y",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_elderly_85y\\mh_female_elderly_85y.glb",
+  "notes": "gender=0.00 age=85y(0.962) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.60 firm=0.00 race=mixed",
+  "gen_height": 1.5785559400000002,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_elderly_75y_obese",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_elderly_75y_obese\\mh_male_elderly_75y_obese.glb",
+  "notes": "gender=1.00 age=75y(0.885) muscle=0.30 weight=1.00 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7067791198093336,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_elderly_80y_thin_short",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_elderly_80y_thin_short\\mh_female_elderly_80y_thin_short.glb",
+  "notes": "gender=0.00 age=80y(0.923) muscle=0.50 weight=0.10 height=0.00 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.223513128666667,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_very_thin",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_very_thin\\mh_male_very_thin.glb",
+  "notes": "gender=1.00 age=30y(0.538) muscle=0.20 weight=0.00 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7274177394933332,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_very_thin",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_very_thin\\mh_female_very_thin.glb",
+  "notes": "gender=0.00 age=25y(0.500) muscle=0.30 weight=0.00 height=0.50 proportions=0.50 cup=0.20 firm=0.50 race=mixed",
+  "gen_height": 1.5917604903294078,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_obese",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_obese\\mh_male_obese.glb",
+  "notes": "gender=1.00 age=40y(0.615) muscle=0.50 weight=1.00 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7227358758533338,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_obese",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_obese\\mh_female_obese.glb",
+  "notes": "gender=0.00 age=40y(0.615) muscle=0.40 weight=1.00 height=0.50 proportions=0.50 cup=0.90 firm=0.50 race=mixed",
+  "gen_height": 1.5875165898666668,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_obese_short",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_obese_short\\mh_male_obese_short.glb",
+  "notes": "gender=1.00 age=50y(0.692) muscle=0.20 weight=1.00 height=0.00 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.3695659533169335,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_very_muscular",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_very_muscular\\mh_male_very_muscular.glb",
+  "notes": "gender=1.00 age=28y(0.523) muscle=1.00 weight=0.70 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7283516301200004,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_very_muscular",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_very_muscular\\mh_female_very_muscular.glb",
+  "notes": "gender=0.00 age=28y(0.523) muscle=1.00 weight=0.60 height=0.50 proportions=0.50 cup=0.30 firm=0.50 race=mixed",
+  "gen_height": 1.5899062725333333,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_bodybuilder_heavy",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_bodybuilder_heavy\\mh_male_bodybuilder_heavy.glb",
+  "notes": "gender=1.00 age=30y(0.538) muscle=1.00 weight=1.00 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; torso-vshape=+1.00",
+  "gen_height": 1.7274177394933332,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_muscular_lean",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_muscular_lean\\mh_male_muscular_lean.glb",
+  "notes": "gender=1.00 age=25y(0.500) muscle=1.00 weight=0.20 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7297571200000004,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_very_tall",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_very_tall\\mh_male_very_tall.glb",
+  "notes": "gender=1.00 age=30y(0.538) muscle=0.50 weight=0.50 height=0.80 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 2.1427056390933332,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_very_tall",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_very_tall\\mh_female_very_tall.glb",
+  "notes": "gender=0.00 age=30y(0.538) muscle=0.50 weight=0.50 height=0.85 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 2.0759458237154136,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_very_short",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_very_short\\mh_male_very_short.glb",
+  "notes": "gender=1.00 age=30y(0.538) muscle=0.50 weight=0.50 height=0.00 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.3717676054933334,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_very_short",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_very_short\\mh_female_very_short.glb",
+  "notes": "gender=0.00 age=30y(0.538) muscle=0.50 weight=0.50 height=0.00 proportions=0.50 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.233470579866667,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_long_legs",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_long_legs\\mh_male_long_legs.glb",
+  "notes": "gender=1.00 age=25y(0.500) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; upperlegs-height=+1.00 lowerlegs-height=+1.00",
+  "gen_height": 1.9144571200000005,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_long_legs",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_long_legs\\mh_female_long_legs.glb",
+  "notes": "gender=0.00 age=25y(0.500) muscle=0.50 weight=0.50 height=0.80 proportions=0.50 cup=0.50 firm=0.50 race=mixed; upperlegs-height=+1.00 lowerlegs-height=+1.00",
+  "gen_height": 2.19005635,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_short_legs",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_short_legs\\mh_male_short_legs.glb",
+  "notes": "gender=1.00 age=35y(0.577) muscle=0.50 weight=0.60 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; upperlegs-height=-1.00 lowerlegs-height=-1.00",
+  "gen_height": 1.5910783589866666,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_short_legs_heavy",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_short_legs_heavy\\mh_female_short_legs_heavy.glb",
+  "notes": "gender=0.00 age=45y(0.654) muscle=0.50 weight=0.85 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; upperlegs-height=-1.00 lowerlegs-height=-1.00",
+  "gen_height": 1.4525211088,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_big_head",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_big_head\\mh_male_big_head.glb",
+  "notes": "gender=1.00 age=25y(0.500) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; head-scale-vert=+1.00 head-scale-horiz=+1.00 head-scale-depth=+1.00",
+  "gen_height": 1.7529571200000003,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_big_head_short",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_big_head_short\\mh_female_big_head_short.glb",
+  "notes": "gender=0.00 age=20y(0.388) muscle=0.50 weight=0.50 height=0.00 proportions=0.50 cup=0.50 firm=0.50 race=mixed; head-scale-vert=+1.00 head-scale-horiz=+1.00 head-scale-depth=+1.00 upperlegs-height=-1.00 lowerlegs-height=-1.00",
+  "gen_height": 1.0074523696719997,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_small_head_extreme_tall",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_small_head_extreme_tall\\mh_male_small_head_extreme_tall.glb",
+  "notes": "gender=1.00 age=25y(0.500) muscle=0.50 weight=0.50 height=1.00 proportions=0.50 cup=0.50 firm=0.50 race=mixed; head-scale-vert=-1.00 head-scale-horiz=-1.00 head-scale-depth=-1.00",
+  "gen_height": 2.4082504676000003,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_long_arms_thin",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_long_arms_thin\\mh_male_long_arms_thin.glb",
+  "notes": "gender=1.00 age=25y(0.500) muscle=0.50 weight=0.10 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; measure-upperarm-length=+1.00 measure-lowerarm-length=+1.00",
+  "gen_height": 1.7297571200000004,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_short_arms",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_short_arms\\mh_female_short_arms.glb",
+  "notes": "gender=0.00 age=30y(0.538) muscle=0.50 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; measure-upperarm-length=-1.00 measure-lowerarm-length=-1.00",
+  "gen_height": 1.5895088722666668,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_uncommon_proportions",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_uncommon_proportions\\mh_male_uncommon_proportions.glb",
+  "notes": "gender=1.00 age=30y(0.538) muscle=0.50 weight=0.50 height=0.50 proportions=0.00 cup=0.50 firm=0.50 race=mixed",
+  "gen_height": 1.7274177394933332,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_ideal_proportions",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_ideal_proportions\\mh_female_ideal_proportions.glb",
+  "notes": "gender=0.00 age=25y(0.500) muscle=0.50 weight=0.50 height=0.50 proportions=1.00 cup=0.70 firm=0.50 race=mixed",
+  "gen_height": 1.5993385612613333,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_african_tall_muscular",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_african_tall_muscular\\mh_male_african_tall_muscular.glb",
+  "notes": "gender=1.00 age=27y(0.515) muscle=0.85 weight=0.50 height=0.75 proportions=0.50 cup=0.50 firm=0.50 race=african",
+  "gen_height": 2.1461052379222405,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_asian_petite",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_asian_petite\\mh_female_asian_petite.glb",
+  "notes": "gender=0.00 age=24y(0.478) muscle=0.50 weight=0.30 height=0.15 proportions=0.50 cup=0.35 firm=0.50 race=asian",
+  "gen_height": 1.2288260335640002,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_caucasian_middleaged_heavy",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_caucasian_middleaged_heavy\\mh_male_caucasian_middleaged_heavy.glb",
+  "notes": "gender=1.00 age=55y(0.731) muscle=0.40 weight=0.80 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=caucasian; stomach-pregnant=+0.40",
+  "gen_height": 1.73337064705,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_curvy_wide_hips",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_curvy_wide_hips\\mh_female_curvy_wide_hips.glb",
+  "notes": "gender=0.00 age=30y(0.538) muscle=0.50 weight=0.70 height=0.50 proportions=0.50 cup=0.80 firm=0.50 race=mixed; measure-hips-circ=+1.00 hip-scale-horiz=+0.80",
+  "gen_height": 1.5895088722666668,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_male_broad_shoulders_long_torso",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_male_broad_shoulders_long_torso\\mh_male_broad_shoulders_long_torso.glb",
+  "notes": "gender=1.00 age=30y(0.538) muscle=0.70 weight=0.50 height=0.50 proportions=0.50 cup=0.50 firm=0.50 race=mixed; measure-shoulder-dist=+1.00 torso-scale-vert=+0.80",
+  "gen_height": 1.8096577394933333,
+  "gen_vertices": 13380
+ },
+ {
+  "name": "mh_female_teen_16y_tall_long_legs_thin",
+  "file": "E:/RnD/2026/AutoRig/test/bench/models\\mh_female_teen_16y_tall_long_legs_thin\\mh_female_teen_16y_tall_long_legs_thin.glb",
+  "notes": "gender=0.00 age=16y(0.299) muscle=0.50 weight=0.15 height=0.90 proportions=0.50 cup=0.50 firm=0.50 race=mixed; upperlegs-height=+1.00 lowerlegs-height=+1.00",
+  "gen_height": 2.0523734879784,
+  "gen_vertices": 13380
+ }
+]
