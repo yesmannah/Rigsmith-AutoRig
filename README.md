@@ -212,7 +212,7 @@ For files that already had a rig, its animations are removed together with it. T
 | Real model: ball-jointed doll style character (39k vertices, A-pose) | 96.0 | 5 on both hands | palms facing back, bent fingers. 97.3 without fingers |
 
 ### 24 free public characters (`test/free/`)
-Models downloaded from the three.js examples, Khronos glTF samples, Babylon.js assets and the official VRM sample repositories (sources in `test/free/sources.json`). Run them again with `python test/free/run_all.py`, and combine the results into one image (`validation_sheet.png`) with `test/free/make_sheet.ps1`.
+Models downloaded from the three.js examples, Khronos glTF samples, Babylon.js assets and the official VRM sample repositories (sources in `test/free/sources.json`). They belong to their authors and are not stored in this repository: download them with `python test/free/fetch_models.py`, then run them again with `python test/free/run_all.py`, and combine the results into one image (`validation_sheet.png`) with `test/free/make_sheet.ps1`.
 
 | Group | Models | Result |
 |---|---|---|

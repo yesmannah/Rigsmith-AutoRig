@@ -19,3 +19,7 @@ test/bench/models/
 test/bench/accurig_input/
 test/bench/out/
 test/bench/_downloads/
+
+# third-party test models: not redistributed (fetch with test/free/fetch_models.py)
+test/free/models/
+samples/*_nobones.fbx
