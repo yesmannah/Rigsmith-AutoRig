@@ -138,6 +138,11 @@ def run_job(cmd, on_line, proc_holder=None):
 # CLI
 # ----------------------------------------------------------------------------
 def cli(argv):
+    for s in (sys.stdout, sys.stderr):  # a Korean / Japanese console code page can't print ✔ ✘ ▶ ⚠
+        try:
+            s.reconfigure(errors="replace")
+        except Exception:
+            pass
     p = argparse.ArgumentParser(description="AutoRig - automatic humanoid rigging")
     p.add_argument("inputs", nargs="+", help="model files or folders")
     p.add_argument("-o", "--outdir", default=None, help="output folder (default: rigged/ next to the input file)")

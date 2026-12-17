@@ -363,6 +363,15 @@ def all_verts(meshes):
     return np.concatenate([mesh_verts(o) for o in meshes])
 
 
+def all_normals(meshes):
+    out = []
+    for o in meshes:
+        a = np.empty(len(o.data.vertices) * 3, np.float64)
+        o.data.vertices.foreach_get("normal", a)
+        out.append(a.reshape(-1, 3))
+    return np.concatenate(out)
+
+
 FOLLOWERS = []  # objects split off the character (base, animal) that must turn with it
 
 
@@ -775,7 +784,7 @@ def build_voxels(meshes, res):
     solid = ~outside
     dt = distance_transform(solid)
     log(f"voxel grid {g.shape}, voxel={v:.4f}, solid={int(solid.sum())}, samples={len(P)}")
-    return dict(solid=solid, dt=dt, grid=g, bmin=bmin, bmax=bmax, H=H)
+    return dict(solid=solid, dt=dt, grid=g, bmin=bmin, bmax=bmax, H=H, V=V, N=all_normals(meshes))
 
 
 # ----------------------------------------------------------------------------
@@ -905,6 +914,29 @@ def find_armpit(P, solid, g, r_arm, H):
             return i - k + 1
     return None
 
+def mesh_crotch(V, N, cx, zmin, H, z0):
+    """Thighs pressed together: in the voxels the seam between them ends below the real
+    crotch. On the mesh the inner thigh surfaces at the centre line still face sideways;
+    the crotch is where the centre-line surface turns to face down."""
+    mid = np.abs(V[:, 0] - cx) < 0.012 * H
+    z, gaps = z0, 0
+    while z < zmin + 0.58 * H:
+        s = mid & (np.abs(V[:, 2] - z) < 0.01 * H)
+        if s.sum() < 3:
+            gaps += 1  # nothing on the centre line: the legs are apart here, not pressed
+            if gaps > 1:
+                return z0
+        elif np.abs(N[s, 0]).mean() < 0.75:
+            break
+        z += 0.01 * H
+    else:
+        return z0
+    if z - z0 > 0.04 * H:
+        log(f"inner thighs face each other up to {(z - zmin) / H:.2f} H -> crotch there instead of {(z0 - zmin) / H:.2f} H")
+        return z
+    return z0
+
+
 def detect_joints(vox):
     solid, dt, g = vox["solid"], vox["dt"], vox["grid"]
     bmin, bmax, H = vox["bmin"], vox["bmax"], vox["H"]
@@ -956,11 +988,13 @@ def detect_joints(vox):
     pr = prof[xr].max(axis=0) if xr.any() else np.zeros(len(zs))
     seam = (prof[ix] < 0.6 * np.minimum(pl, pr)) & (np.minimum(pl, pr) >= 3)
     k = k0
+    pressed = False
     small_gap = max(2, int(0.04 * H / g.v))  # ribcage / neck gaps of hollow models are short
     seam_run = max(3, int(0.03 * H / g.v))
     while k > 0:
         if occ[k - 1] and seam[max(k - seam_run, 0):k].all() and zs[k] < zmin + 0.6 * H:
             log(f"legs pressed together below {(zs[k] - zmin) / H:.2f} H (seam between two leg cores)")
+            pressed = True
             break
         if occ[k - 1]:
             k -= 1
@@ -973,6 +1007,8 @@ def detect_joints(vox):
             continue
         break
     crotch_z = float(zs[k]) if occ[k0] else zmin + 0.45 * H
+    if pressed and "N" in vox:
+        crotch_z = mesh_crotch(vox["V"], vox["N"], cx, zmin, H, crotch_z)
     colz = np.nonzero(occ)[0]
     if len(colz) and zs[colz.min()] < crotch_z - 0.02 * H:
         log(f"legs touch below the crotch (knees/ankles) -> crotch at {(crotch_z - zmin) / H:.2f} H "
@@ -1054,6 +1090,18 @@ def detect_joints(vox):
         J[side + "Foot"] = ankle
         J[side + "ToeBase"] = np.array([ankle[0] + 0.62 * fwd[0], ankle[1] + 0.62 * fwd[1], toe_z])
         J[side + "ToeEnd"] = np.array([ankle[0] + fwd[0], ankle[1] + fwd[1], toe_z])
+
+    # a skirt / robe fills the space between the thighs: both leg paths meet in the middle
+    # and the two hip joints land on one point. Spread them to the usual hip spacing.
+    hsep = 0.5 * abs(J["LeftUpLeg"][0] - J["RightUpLeg"][0])
+    if robe and hsep < 0.035 * H:
+        mid = 0.5 * (J["LeftUpLeg"] + J["RightUpLeg"])
+        for side, sgn in (("Left", 1.0), ("Right", -1.0)):
+            J[side + "UpLeg"] = mid + np.array([sgn * float(os.environ.get("AUTORIG_HIPSPREAD", "0.02")) * H, 0.0, 0.0])
+            J[side + "Leg"][0] = J[side + "UpLeg"][0] + (J[side + "Foot"][0] - J[side + "UpLeg"][0]) * \
+                (J[side + "UpLeg"][2] - J[side + "Leg"][2]) / max(J[side + "UpLeg"][2] - J[side + "Foot"][2], 1e-6) \
+                if abs(J[side + "Leg"][0] - mid[0]) < 0.02 * H else J[side + "Leg"][0]
+        log(f"hip joints {2 * hsep / H:.2f} H apart under the skirt -> spread apart")
 
     # ---- arms
     for side, key in (("Left", "handL"), ("Right", "handR")):
@@ -1639,11 +1687,12 @@ def symmetrize(J, H=None):
     # is far from the other side's
     skip = set()
     if H is not None:
-        for limb in (("Arm", "ForeArm", "Hand", "HandTip", "HandEnd"),):
+        for what, limb in (("arms", ("Arm", "ForeArm", "Hand", "HandTip", "HandEnd")),
+                           ("legs", ("Leg", "Foot", "ToeBase", "ToeEnd"))):  # a step / crossed legs
             d = [np.linalg.norm(J["Left" + p] - (J["Right" + p] * np.array([-1, 1, 1]) + np.array([2 * cx, 0, 0])))
                  for p in limb if "Left" + p in J and "Right" + p in J]
-            if d and max(d) > 0.08 * H:
-                log(f"left/right arms differ ({max(d) / H:.2f} H) -> arms kept asymmetric")
+            if d and max(d) > (0.08 if what == "arms" else 0.12) * H:
+                log(f"left/right {what} differ ({max(d) / H:.2f} H) -> {what} kept asymmetric")
                 skip.update(limb)
     for p in pairs:
         if p in skip:
@@ -1739,6 +1788,7 @@ def surface_arms(G, J, H, cx, sides=("Left", "Right")):
     U, E = G["U"], G["E"]
     if len(E) == 0:
         return {}, {}
+    comp0 = components(len(U), E)  # the separate pieces as modelled, before bridging
     E, _ = bridge_components(U, E, H)
     csr = sub_csr(U, E, np.arange(len(U)))
     comp = components(len(U), E)
@@ -1787,8 +1837,29 @@ def surface_arms(G, J, H, cx, sides=("Left", "Right")):
         if best is None:
             log(f"{side} arm: no surface hand found ({len(c)} candidates)")
             continue
+        top_node = best_path[k_top]
+        if comp0[best] == comp0[r0]:
+            # the path ended on the sleeve: a hand / glove modelled as a piece of its own and
+            # touching the cuff is the real end of the arm (it may be bridged to the hip instead)
+            near = np.nonzero((comp0 != comp0[r0]) & (np.linalg.norm(U - U[best], axis=1) < 0.05 * H))[0]
+            hp, hd = None, np.inf
+            for cpi in np.unique(comp0[near]):
+                pc = comp0 == cpi
+                dmin = float(np.linalg.norm(U[pc] - U[best], axis=1).min())
+                if np.ptp(U[pc], axis=0).max() < 0.2 * H and dmin < hd:
+                    hp, hd = cpi, dmin
+            if hp is not None:
+                ids = np.nonzero(comp0 == hp)[0]
+                link = ids[int(np.argmin(np.linalg.norm(U[ids] - U[best], axis=1)))]
+                far = ids[int(np.argmax(np.linalg.norm(U[ids] - P[k_top], axis=1)))]
+                # its bridges to whatever else it touches (the hip) would leak the arm into the body
+                ca, cb = comp0[E[:, 0]] == hp, comp0[E[:, 1]] == hp
+                E = np.vstack([E[ca == cb], [[best, link]]])
+                csr = sub_csr(U, E, np.arange(len(U)))
+                log(f"{side} arm: separate hand piece ({len(ids)} vertices) at the end of the sleeve")
+                best = int(far)
         dtip, _, _ = dijkstra(csr, [best])
-        arm_len = float(dtip[best_path[k_top]])
+        arm_len = float(dtip[top_node])
         step = 0.01 * H
         cs, rs, ss = [], [], []
         s = step
@@ -1816,10 +1887,27 @@ def surface_arms(G, J, H, cx, sides=("Left", "Right")):
         shoulder[2] = min(shoulder[2], P[k_top][2] - r_arm)
         line = cs[ss < arm_len - 1.5 * r_arm][::-1]
         seg = np.vstack([shoulder[None], line, U[best][None]])
+        # the surface path can loop round inside a cuff / glove where a separate hand piece is
+        # bridged to the sleeve: that adds length but no reach, and pushes the elbow down to the
+        # wrist. Keep only the ring centres that get farther from the shoulder.
+        dsh = np.linalg.norm(seg - shoulder, axis=1)
+        keep, far = [0], 0.0
+        for i in range(1, len(seg)):
+            if dsh[i] > far + 0.005 * H or i == len(seg) - 1:
+                keep.append(i)
+                far = max(far, dsh[i])
+        seg = seg[keep]
         out[side] = {side + "Arm": shoulder, side + "ForeArm": at_arclen(seg, 0.42),
                      side + "Hand": at_arclen(seg, 0.75), side + "HandTip": U[best].copy()}
         masks[side] = dtip < arm_len - 1.5 * r_arm  # surface nodes that belong to this arm
+        # a hand / glove modelled as a piece of its own belongs to the arm as a whole, even
+        # where it is bridged to the hip or the coat it touches
+        pc = comp0 == comp0[best]
+        if comp0[best] != comp0[r0] and np.ptp(U[pc], axis=0).max() < 0.2 * H:
+            masks[side] |= pc
         log(f"{side} arm traced on the mesh surface: length {arm_len / H:.2f} H, radius {r_arm / H:.3f} H")
+        if os.environ.get("AUTORIG_DEBUG"):
+            log(f"   {side} seg {len(seg)} pts, joints " + " ".join(f"{k[len(side):]}={np.round(v, 1).tolist()}" for k, v in out[side].items()))
         if os.environ.get("AUTORIG_DEBUG"):
             log(f"   rings s/H={np.round(ss[::3] / H, 2).tolist()} r/H={np.round(rs[::3] / H, 3).tolist()} tip={np.round(U[best], 3).tolist()}")
     return out, masks
@@ -1835,6 +1923,8 @@ def arm_mask_weights(names, Ws, G, J, masks):
     V = G["U"][G["rep"]]
     for side, m in masks.items():
         vm = m[G["rep"]]
+        if os.environ.get("AUTORIG_DEBUG"):
+            log(f"   {side} arm mask: {int(vm.sum())} vertices, z {V[vm, 2].min() if vm.any() else 0:.1f}..{V[vm, 2].max() if vm.any() else 0:.1f}, x {V[vm, 0].min() if vm.any() else 0:.1f}..{V[vm, 0].max() if vm.any() else 0:.1f}")
         arm_b = [c for n, c in col.items() if n.startswith(side) and
                  (n[len(side):].startswith(("Arm", "ForeArm", "Hand")))]
         low_b = [c for n, c in col.items() if n.startswith(side) and
@@ -1844,6 +1934,15 @@ def arm_mask_weights(names, Ws, G, J, masks):
         allow[col.get(side + "Shoulder", arm_b[0])] = True
         W[np.ix_(vm, ~allow)] = 0
         W[np.ix_(~vm, low_b)] = 0
+        # the torso / dress the arm rests against must not ride on the upper arm either,
+        # below the shoulder joint (tested: cutting right at the joint bends best)
+        if side + "Arm" in col and side + "Arm" in J:
+            ua = col[side + "Arm"]
+            Hm = float(np.ptp(V[:, 2]))
+            below = ~vm & (V[:, 2] < J[side + "Arm"][2] - float(os.environ.get("AUTORIG_UA_CUT", "0.0")) * Hm)
+            rest = W[below].sum(1) - W[below, ua]
+            cut = np.nonzero(below)[0][rest > 0.05]
+            W[cut, ua] = 0
         empty = vm & (W.sum(1) < 1e-6)
         if empty.any():
             segs = [(c, J[names[c]], J.get(side + {"Arm": "ForeArm", "ForeArm": "Hand"}.get(names[c][len(side):], "HandTip")))
@@ -2183,6 +2282,147 @@ def refine_wrist(G, J, side):
     old = J[side + "Hand"]
     J[side + "Hand"] = cen[i]
     log(f"{side} wrist refined: {np.round(old, 3).tolist()} -> {np.round(cen[i], 3).tolist()} (t={ts[i]:.2f})")
+
+
+def _section_center(V, p, d, H, R=0.05, slab=0.012):
+    """centre (and radius) of the mesh cross-section through p perpendicular to d:
+    the middle of the section's extent, re-centred a few times so that only the limb
+    around p counts, not the torso next to it"""
+    d = d / np.linalg.norm(d)
+    e1 = np.cross(d, [0.0, 0.0, 1.0])
+    if np.linalg.norm(e1) < 1e-6:
+        e1 = np.cross(d, [0.0, 1.0, 0.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(d, e1)
+    Vn = V[np.abs((V - p) @ d) < slab * H]
+    c, r, rad = p.copy(), R * H, None
+    for _ in range(3):
+        q = Vn - c
+        a, b = q @ e1, q @ e2
+        m = a * a + b * b < r * r
+        if m.sum() < 4:
+            return None, None
+        c = c + e1 * 0.5 * (a[m].min() + a[m].max()) + e2 * 0.5 * (b[m].min() + b[m].max())
+        rad = 0.5 * max(np.ptp(a[m]), np.ptp(b[m]))
+        r = min(r, 1.6 * rad + 0.004 * H)
+    return c, rad
+
+
+SHOULDER_UP = float(os.environ.get("AUTORIG_SHOULDER_UP", "0.5"))
+SHOULDER_TRIES = tuple(float(x) for x in os.environ.get("AUTORIG_SHOULDER_TRIES", "0.1,0.2,0.3").split(",") if x)
+
+
+def refine_arm(V, J, side, H):
+    """The voxel arm path is only a few voxels thick: it cuts the inside corner of the
+    elbow and the armpit, so the elbow lands on the underside of the arm (or at a fixed
+    fraction when the arm is bent) and the shoulder at the armpit. Follow the centre of
+    the mesh cross-sections from the wrist up the arm instead: the elbow is where that
+    centre line bends, the armpit where the section suddenly widens into the torso, and
+    the shoulder joint sits on the upper-arm axis half an arm radius beyond the armpit"""
+    W, S0, E0 = (np.asarray(J[side + k], float) for k in ("Hand", "Arm", "ForeArm"))
+    L0 = float(np.linalg.norm(S0 - W))
+    if L0 < 1e-6:
+        return False
+    d = (S0 - W) / L0
+    c, r = _section_center(V, W, d, H)
+    if c is None:
+        return False
+    P, R = [c], [r]
+    for _ in range(80):
+        c, r = _section_center(V, P[-1] + d * 0.01 * H, d, H)
+        if c is None:
+            break
+        nd = c - P[-1]
+        if np.linalg.norm(nd) < 1e-9:
+            break
+        d = 0.6 * d + 0.4 * nd / np.linalg.norm(nd)
+        d /= np.linalg.norm(d)
+        P.append(c)
+        R.append(r)
+        if r > 0.06 * H or np.linalg.norm(c - W) > 1.3 * L0:
+            break
+    P, R = np.array(P), np.array(R)
+    if len(P) < 8:
+        log(f"{side} arm: mesh centre line too short, voxel joints kept")
+        return False
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    i0 = int(np.searchsorted(s, 0.35 * L0))
+    ia = next((i for i in range(i0 + 3, len(P)) if R[i] > 1.45 * np.median(R[i0:i])), len(P) - 1)
+
+    def turn(i, k=3):
+        u, v = P[i] - P[max(i - k, 0)], P[min(i + k, len(P) - 1)] - P[i]
+        return math.degrees(math.acos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-12), -1, 1)))
+    # a thick arm against the torso does not widen much at the armpit, but the centre line
+    # turns sharply where it leaves the arm for the torso
+    i1 = int(np.searchsorted(s, 0.5 * L0))
+    ia = next((i for i in range(i1, ia) if turn(i) > 40), ia)
+    bend, ie = 0.0, None
+    for i in range(3, ia - 2):
+        if 0.25 * s[ia] <= s[i] <= 0.8 * s[ia]:
+            u, v = P[i] - P[i - 3], P[min(i + 3, ia)] - P[i]
+            a = math.degrees(math.acos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-12), -1, 1)))
+            if a > bend:
+                bend, ie = a, i
+    if np.linalg.norm(P[ia] - S0) > np.linalg.norm(P[ia] - E0):
+        # the section widened / turned on the forearm (a sleeve, a bracer): not the armpit
+        log(f"{side} arm: mesh centre line stopped before the shoulder, voxel joints kept")
+        return False
+    straight = ie is None or bend < 12
+    if straight:
+        ie = int(np.searchsorted(s, 0.45 * s[ia]))
+    if ie >= ia:
+        return False
+    j0 = ie + max(1, (ia - ie) // 5)
+    U = P[j0:ia] if ia - j0 >= 2 else P[ie:ia + 1]
+    cu = U.mean(0)
+    ax = np.linalg.svd(U - cu)[2][0]
+    if ax @ (P[ia] - P[ie]) < 0:
+        ax = -ax
+    droop = math.degrees(math.asin(float(np.clip(ax[2], -1, 1))))  # > 0: the arm hangs down from the shoulder
+    if bend >= 50 or droop <= -15:  # the centre line wandered off the arm
+        log(f"{side} arm: mesh centre line implausible (bend {bend:.0f} deg, upper arm {droop:.0f} deg), voxel joints kept")
+        return False
+    elbow = P[ie]
+    if straight:  # no bend to go by: keep the proportional elbow, centred in the arm
+        c, _ = _section_center(V, E0, S0 - W, H)
+        elbow = E0 if c is None else c
+    J[side + "ForeArm"] = elbow
+    msg = f"{side} arm on the mesh: elbow {np.round(E0, 3).tolist()} -> {np.round(elbow, 3).tolist()} (bend {bend:.0f} deg)"
+    shoulder = cu + ax * ((P[ia] - cu) @ ax) + ax * SHOULDER_UP * float(np.median(R[ie:ia]))
+    cxb = float(J["Hips"][0]) if "Hips" in J else 0.0
+    # T-pose: the armpit is the side of the torso and the voxel shoulder is already good.
+    # The shoulder only ever moves in towards the body.
+    if droop >= 25 and np.linalg.norm(shoulder - S0) < 0.16 * H and abs(shoulder[0] - cxb) <= abs(S0[0] - cxb) + 0.02 * H:
+        J[side + "Arm"] = shoulder
+        msg += f", shoulder {np.round(S0, 3).tolist()} -> {np.round(shoulder, 3).tolist()}"
+    log(msg)
+    return True
+
+
+def refine_arms(meshes, J, H, symmetric, skip=()):
+    """refine_arm for both arms, then keep the shoulders / elbows symmetric and the
+    clavicles and neck in step with the new shoulders"""
+    V = all_verts(meshes)
+    keep = {k: np.array(J[k], float) for k in ("LeftArm", "LeftForeArm", "RightArm", "RightForeArm") if k in J}
+    done = [s for s in ("Left", "Right") if s not in skip and s + "Hand" in J and refine_arm(V, J, s, H)]
+    if symmetric and len(done) == 1:  # one arm went wrong on the mesh: trust neither
+        J.update(keep)
+        log("only one arm could be followed on the mesh -> voxel arm joints kept on both sides")
+        return
+    if not done:
+        return
+    if symmetric:
+        cx = 0.5 * (J["LeftArm"][0] + J["RightArm"][0])
+        for k in ("Arm", "ForeArm"):
+            Lp, Rp = J["Left" + k], J["Right" + k]
+            dx = 0.5 * ((Lp[0] - cx) + (cx - Rp[0]))
+            y, z = 0.5 * (Lp[1] + Rp[1]), 0.5 * (Lp[2] + Rp[2])
+            J["Left" + k], J["Right" + k] = np.array([cx + dx, y, z]), np.array([cx - dx, y, z])
+    fix_neck(J)
+    for side in ("Left", "Right"):
+        if side + "Shoulder" in J and "Neck" in J:
+            sh = J[side + "Shoulder"]
+            J[side + "Shoulder"] = np.array([sh[0], J[side + "Arm"][1], 0.5 * (J[side + "Arm"][2] + J["Neck"][2])])
 
 
 def mirror_fingers(J, rolls, src, dst, cx):
@@ -2526,7 +2766,16 @@ def add_fingers(meshes, J, H, symmetric=True, count=5):
     for side in ("Left", "Right"):
         refine_wrist(G, J, side)
     if symmetric:
+        # arms kept asymmetric (one hand on the hip): the hands are not mirror images, so
+        # neither the wrists nor the fingers may be averaged or copied across
         cx = 0.5 * (J["LeftArm"][0] + J["RightArm"][0])
+        mir = lambda p: np.array([2 * cx - p[0], p[1], p[2]])
+        gap = max(float(np.linalg.norm(J["Left" + p] - mir(J["Right" + p])))
+                  for p in ("Hand", "HandTip") if "Left" + p in J and "Right" + p in J)
+        if gap > 0.08 * H:
+            symmetric = False
+            log(f"hands are not mirror images ({gap / H:.2f} H) -> each hand on its own")
+    if symmetric:
         Lh, Rh = J["LeftHand"], J["RightHand"]
         dx = 0.5 * ((Lh[0] - cx) + (cx - Rh[0]))
         y, z = 0.5 * (Lh[1] + Rh[1]), 0.5 * (Lh[2] + Rh[2])
@@ -2654,6 +2903,9 @@ def seg_dist(P, a, b):
 THICK_K = float(os.environ.get("AUTORIG_THICK_K", "0.7"))
 
 
+_VW_CACHE = {}
+
+
 def voxel_weights(meshes, arm, vox, falloff=4.0, smooth_iter=3):
     solid, g, H = vox["solid"], vox["grid"], vox["H"]
     v = g.v
@@ -2677,12 +2929,20 @@ def voxel_weights(meshes, arm, vox, falloff=4.0, smooth_iter=3):
     D = np.full((n, B), np.inf, np.float32)
     EU = np.zeros((n, B), np.float32)
     shp = np.array(solid.shape)
+    ckey = (id(solid), n)
+    if _VW_CACHE.get("key") != ckey:  # bone distances are reused while only some bones move
+        _VW_CACHE.clear()
+        _VW_CACHE["key"] = ckey
     for bi, (a, b) in enumerate(segs):
         if is_finger(names[bi]):  # fingers are split off the Hand later (finger_skin)
             EU[:, bi] = np.inf
             continue
         eu = seg_dist(V, a, b) / v
         EU[:, bi] = eu
+        bkey = (names[bi], tuple(np.round(a, 7)), tuple(np.round(b, 7)))
+        if bkey in _VW_CACHE:
+            D[:, bi] = _VW_CACHE[bkey]
+            continue
         m = int(np.linalg.norm(b - a) / (0.5 * v)) + 2
         pts = a + np.linspace(0, 1, m)[:, None] * (b - a)
         si = np.unique(g.idx(pts), axis=0)
@@ -2712,6 +2972,7 @@ def voxel_weights(meshes, arm, vox, falloff=4.0, smooth_iter=3):
         mid = g.idx(((a + b) / 2)[None])[0]
         r_b = float(vox["dt"][tuple(mid)]) if solid[tuple(mid)] else 0.0
         D[:, bi] = np.maximum(col - THICK_K * r_b, 0.0)
+        _VW_CACHE[bkey] = D[:, bi].copy()
     W = np.where(np.isfinite(D), (1.0 / (D + 1.0)) ** falloff, 0.0).astype(np.float32)
     empty = W.sum(1) <= 0
     if empty.any():
@@ -2903,7 +3164,8 @@ def weld_weights(meshes, Ws, H):
     return out
 
 
-def skin(meshes, arm, vox, method, falloff, J=None, G=None, FI=None, AM=(None, None), acc_side=None):
+def skin(meshes, arm, vox, method, falloff, J=None, G=None, FI=None, AM=(None, None), acc_side=None, write=True,
+         elbows=True):
     if method == "voxel":
         names, Ws = voxel_weights(meshes, arm, vox, falloff)
     else:
@@ -2927,10 +3189,67 @@ def skin(meshes, arm, vox, method, falloff, J=None, G=None, FI=None, AM=(None, N
         Ws = finger_skin(names, Ws, J, G, FI or {})
     if not os.environ.get("AUTORIG_NO_BANDS"):
         Ws = joint_bands(meshes, arm, names, Ws)
+    if elbows and ELBOW_BANDS and not os.environ.get("AUTORIG_NO_ELBOWBAND"):
+        Ws = elbow_bands(meshes, arm, names, Ws)
     if not os.environ.get("AUTORIG_NO_WELD"):
         Ws = weld_weights(meshes, Ws, vox["H"])
-    write_weights(meshes, arm, names, Ws)
+    if J is not None and not os.environ.get("AUTORIG_NO_HEADPURGE"):
+        Ws = head_arm_purge(meshes, names, Ws, J)
+    if write:
+        write_weights(meshes, arm, names, Ws)
     return names, Ws
+
+
+def arm_cost(meshes, names, Ws, bones):
+    V = np.concatenate([mesh_verts(o) for o in meshes])
+    E, off = [], 0
+    for o in meshes:
+        e = np.zeros(len(o.data.edges) * 2, np.int64)
+        o.data.edges.foreach_get("vertices", e)
+        E.append(e.reshape(-1, 2) + off)
+        off += len(o.data.vertices)
+    E = np.concatenate(E) if E else np.zeros((0, 2), np.int64)
+    return arm_bend_stretch(V, E, np.concatenate(Ws).astype(np.float64), names, bones)
+
+
+def drop_armature(arm):
+    data = arm.data
+    bpy.data.objects.remove(arm, do_unlink=True)
+    bpy.data.armatures.remove(data)
+
+
+def head_arm_purge(meshes, names, Ws, J):
+    """Hair, ears and the sides of a helmet sit next to the shoulders and pick up a little
+    upper-arm weight; any arm swing then tears them. Above the neck joint and well above
+    the shoulder joints nothing but a raised arm itself rides on the arm bones."""
+    if "Neck" not in J or "LeftArm" not in J or "RightArm" not in J:
+        return Ws
+    V = np.concatenate([mesh_verts(o) for o in meshes])
+    W = np.concatenate(Ws).astype(np.float64)
+    Hm = float(np.ptp(V[:, 2]))
+    top = max(float(J["Neck"][2]), max(J["LeftArm"][2], J["RightArm"][2]) + 0.08 * Hm)
+    zone = V[:, 2] > top
+    armb = [i for i, n in enumerate(names) if n.startswith(("Left", "Right")) and
+            n.split("Left")[-1].split("Right")[-1].startswith(("Arm", "ForeArm", "Hand"))]
+    if not zone.any() or not armb:
+        return Ws
+    aw = W[np.ix_(zone, armb)].sum(1)
+    # only stray traces: a raised hand, or hair that really hangs off the arm, keeps it
+    sel = np.nonzero(zone)[0][aw < 0.35 * W[zone].sum(1)]
+    if not len(sel):
+        return Ws
+    moved = int((W[np.ix_(sel, armb)].sum(1) > 1e-4).sum())
+    # faded in over a short height: a hard cut leaves a seam that stretches when the neck bends
+    keep = 1.0 - np.clip((V[sel, 2] - top) / (0.04 * Hm), 0.0, 1.0)
+    W[np.ix_(sel, armb)] *= keep[:, None]
+    W[sel] /= W[sel].sum(1, keepdims=True)
+    if moved:
+        log(f"head / neck: arm weights removed from {moved} vertices above the neck joint")
+    out, off = [], 0
+    for Wm in Ws:
+        out.append(W[off:off + len(Wm)].astype(Wm.dtype))
+        off += len(Wm)
+    return out
 
 
 # (parent, child, band half-width in limb radii): at these hinge joints the weight goes from
@@ -2944,6 +3263,89 @@ JOINT_BANDS = [(s + p, s + c, k) for s in ("Left", "Right") for p, c, k in
 
 
 BAND_MIN = float(os.environ.get("AUTORIG_BAND_MIN", "0.18"))
+ELBOW_MILD_TOL = float(os.environ.get("AUTORIG_ELBOW_MILD_TOL", "0.05"))
+ELBOW_BANDS = tuple(float(x) for x in os.environ.get("AUTORIG_ELBOW_BANDS", "0.02,0.06,0.2").split(",") if x)
+
+
+def _elbow_band(V, W, names, bones, side, b_frac):
+    """Upper arm -> forearm across a band of +-b_frac x forearm length at the elbow, measured
+    along the bisector of the two bones. None if the elbow can't be measured."""
+    col = {n: i for i, n in enumerate(names)}
+    pn, cn = side + "Arm", side + "ForeArm"
+    if pn not in col or cn not in col or pn not in bones or cn not in bones:
+        return None
+    bp, bc = bones[pn], bones[cn]
+    j = np.array(bc.head_local)
+    up = np.array(bp.tail_local) - np.array(bp.head_local)
+    uc = np.array(bc.tail_local) - j
+    lp, lc = np.linalg.norm(up), np.linalg.norm(uc)
+    if lp < 1e-6 or lc < 1e-6:
+        return None
+    up, uc = up / lp, uc / lc
+    n = up + uc
+    n = n / np.linalg.norm(n) if np.linalg.norm(n) > 1e-6 else uc
+    ip, ic = col[pn], col[cn]
+    pair = W[:, ip] + W[:, ic]
+    s_ = (V - j) @ n
+    lat = np.minimum(seg_dist(V, np.array(bp.head_local), j), seg_dist(V, j, np.array(bc.tail_local)))
+    near = (pair > 0.5) & (np.abs(s_) < 0.25 * min(lp, lc))
+    if near.sum() < 4:  # low-poly arms have only a ring or two at the elbow
+        return None
+    rad = float(np.median(lat[near]))
+    b = b_frac * lc
+    zone = (pair > 0.6 * W.sum(1)) & (lat < 2.5 * rad + b) & (s_ > -0.9 * lp) & (s_ < 0.9 * lc)
+    t = np.clip((s_[zone] + b) / (2 * b), 0, 1)
+    wc = t * t * (3 - 2 * t)
+    tot = pair[zone]
+    Wt = W.copy()
+    Wt[zone, ic] = tot * wc
+    Wt[zone, ip] = tot * (1 - wc)
+    return Wt
+
+
+def elbow_bands(meshes, arm, names, Ws):
+    """Each elbow gets the blend from upper arm to forearm that bends best: the one from the
+    distance weights (wide, smooth on clean meshes) or an even band of one of a few widths (a
+    narrow one folds a sleeve or armour plate at the joint instead of crumpling the whole
+    forearm), judged by the stretched edges of the arms swung down / up and bent at the elbow"""
+    bones = arm.data.bones
+    V = np.concatenate([mesh_verts(o) for o in meshes])
+    W = np.concatenate(Ws).astype(np.float64)
+    E, off = [], 0
+    for o in meshes:
+        e = np.zeros(len(o.data.edges) * 2, np.int64)
+        o.data.edges.foreach_get("vertices", e)
+        E.append(e.reshape(-1, 2) + off)
+        off += len(o.data.vertices)
+    E = np.concatenate(E) if E else np.zeros((0, 2), np.int64)
+    cost0 = cost = arm_bend_stretch(V, E, W, names, bones)
+    mild0 = mild = arm_mild_stretch(V, E, W, names, bones)
+    msg = []
+    for side in ("Left", "Right"):
+        best = None
+        for b in ELBOW_BANDS:
+            Wt = _elbow_band(V, W, names, bones, side, b)
+            if Wt is None:
+                break
+            c = arm_bend_stretch(V, E, Wt, names, bones)
+            m = arm_mild_stretch(V, E, Wt, names, bones)
+            if os.environ.get("AUTORIG_DEBUG"):
+                log(f"   elbow band {side} {b}: {cost} -> {c}, mild {mild} -> {m}")
+            # a mild bend (walking, the validation pose) must not get clearly worse for it
+            if c < 0.99 * cost and m <= mild0 + max(2, ELBOW_MILD_TOL * mild0):
+                best, cost, mild, Wb = b, c, m, Wt
+        if best is not None:
+            W = Wb
+            msg.append(f"{side} {best:.2f}")
+    if msg:
+        log(f"elbow band ({', '.join(msg)} of the forearm): bent-arm stretch {cost0} -> {cost}, mild {mild0} -> {mild}")
+    out, off = [], 0
+    for Wm in Ws:
+        out.append(prune_weights(W[off:off + len(Wm)].astype(np.float32)))
+        off += len(Wm)
+    return out
+
+
 LIMB_PART_PURITY = float(os.environ.get("AUTORIG_LIMB_PURITY", "0.75"))
 
 
@@ -3015,6 +3417,17 @@ def _rot_x(deg):
     return np.array([[1, 0, 0], [0, c, -s_], [0, s_, c]])
 
 
+def _lbs(V, Ws, R, T):
+    """linear blend skinning: sum over bones of w * (R v + t); only the bones that move"""
+    P = V.copy()
+    for b in np.nonzero((np.abs(R - np.eye(3)).reshape(len(R), -1).max(1) > 1e-12) | (np.abs(T).max(1) > 1e-12))[0]:
+        w = Ws[:, b]
+        m = w > 0
+        if m.any():
+            P[m] += w[m, None] * (V[m] @ (R[b] - np.eye(3)).T + T[b])
+    return P
+
+
 def leg_bend_stretch(V, E, W, names, bones, poses):
     """Edges stretched or squashed (< 0.6x or > 1.6x) when the legs bend: linear blend skinning
     in numpy for the given (thigh, knee, ankle) angles about world X (the model faces -Y)."""
@@ -3049,16 +3462,184 @@ def leg_bend_stretch(V, E, W, names, bones, poses):
                 if n in col:
                     R[col[n]], T[col[n]] = Rb, tb
         Ws = W / np.maximum(W.sum(1, keepdims=True), 1e-9)
-        P = np.einsum("vb,bij,vj->vi", Ws, R, V) + Ws @ T
+        P = _lbs(V, Ws, R, T)
         r = np.linalg.norm(P[Er[:, 0]] - P[Er[:, 1]], axis=1) / np.maximum(L0, 1e-9)
         bad += int(((r < 0.6) | (r > 1.6)).sum())
     return bad
+
+
+def _rot_between(a, b):
+    """smallest rotation turning direction a onto direction b"""
+    a = a / max(np.linalg.norm(a), 1e-12)
+    b = b / max(np.linalg.norm(b), 1e-12)
+    v, c = np.cross(a, b), float(a @ b)
+    if c < -0.999999:
+        p = np.cross(a, [1.0, 0, 0] if abs(a[0]) < 0.9 else [0, 1.0, 0])
+        p /= np.linalg.norm(p)
+        return 2 * np.outer(p, p) - np.eye(3)
+    K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + K + K @ K / (1 + c)
+
+
+# arm test poses as (upper arm, forearm) world directions for the left arm (x mirrored for the
+# right), model facing -Y: arms hanging at the sides, raised overhead, elbow bent forward 90+ deg
+ARM_POSES = (((0.34, -0.05, -0.94), (0.3, -0.1, -0.95)),
+             ((0.3, -0.05, 0.95), (0.25, -0.05, 0.97)),
+             ((0.15, -0.05, -0.99), (0.1, -0.87, 0.5)))
+
+
+def arm_bend_stretch(V, E, W, names, bones, poses=ARM_POSES, chain=("Arm", "ForeArm", "Hand")):
+    """Edges stretched or squashed (< 0.6x or > 1.6x) when the arms swing and the elbows bend
+    (linear blend skinning in numpy, like leg_bend_stretch); with chain=("UpLeg", "Leg", "Foot")
+    the same for the legs"""
+    col = {n: i for i, n in enumerate(names)}
+    c0, c1, c2 = chain
+    lower = (c1, c2, "ToeBase", "ToeEnd") if c0 == "UpLeg" else (c1, c2)
+    limb = [j for n, j in col.items() if n.startswith(("Left", "Right")) and
+            n.split("Left")[-1].split("Right")[-1].startswith((c0,) + lower)]
+    rel = (W[:, limb].sum(1) > 0.01) if limb else np.zeros(len(V), bool)
+    Er = E[rel[E[:, 0]] | rel[E[:, 1]]]
+    if not len(Er):
+        return 0
+    L0 = np.linalg.norm(V[Er[:, 0]] - V[Er[:, 1]], axis=1)
+    Ws = W / np.maximum(W.sum(1, keepdims=True), 1e-9)
+    bad = 0
+    for tu, tf in poses:
+        R = np.repeat(np.eye(3)[None], len(names), 0)
+        T = np.zeros((len(names), 3))
+        for side, sx in (("Left", 1.0), ("Right", -1.0)):
+            a, f, h = side + c0, side + c1, side + c2
+            if not all(k in bones and k in col for k in (a, f, h)):
+                continue
+            s0, e0, w0 = (np.array(bones[k].head_local) for k in (a, f, h))
+            R1 = _rot_between(e0 - s0, np.array([sx * tu[0], tu[1], tu[2]]))
+            t1 = s0 - R1 @ s0
+            e1 = R1 @ e0 + t1
+            R2 = _rot_between(R1 @ (w0 - e0), np.array([sx * tf[0], tf[1], tf[2]])) @ R1
+            t2 = e1 - R2 @ e0
+            for n, j in col.items():
+                if n == a:
+                    R[j], T[j] = R1, t1
+                elif n.startswith(side) and n[len(side):].startswith(lower) and not n[len(side):].startswith(c0):
+                    R[j], T[j] = R2, t2
+        P = _lbs(V, Ws, R, T)
+        r = np.linalg.norm(P[Er[:, 0]] - P[Er[:, 1]], axis=1) / np.maximum(L0, 1e-9)
+        bad += int(((r < 0.6) | (r > 1.6)).sum())
+    return bad
+
+
+def _rot_axis(ax, deg):
+    a = math.radians(deg)
+    c, s_ = math.cos(a), math.sin(a)
+    i = "XYZ".index(ax)
+    R = np.eye(3)
+    j, k = [x for x in range(3) if x != i]
+    R[j, j], R[j, k], R[k, j], R[k, k] = c, -s_, s_, c
+    if i == 1:  # right-handed rotation about Y
+        R[j, k], R[k, j] = s_, -s_
+    return R
+
+
+def arm_mild_stretch(V, E, W, names, bones):
+    """Stretched edges in the validation pose's arms (upper arm swung in the frontal plane,
+    elbow bent 45-60 deg forward): what a narrow elbow band may spoil"""
+    col = {n: i for i, n in enumerate(names)}
+    armc = [j for n, j in col.items() if n.startswith(("Left", "Right")) and
+            n.split("Left")[-1].split("Right")[-1].startswith(("Arm", "ForeArm", "Hand"))]
+    rel = (W[:, armc].sum(1) > 0.01) if armc else np.zeros(len(V), bool)
+    Er = E[rel[E[:, 0]] | rel[E[:, 1]]]
+    if not len(Er):
+        return 0
+    L0 = np.linalg.norm(V[Er[:, 0]] - V[Er[:, 1]], axis=1)
+    Ws = W / np.maximum(W.sum(1, keepdims=True), 1e-9)
+    R = np.repeat(np.eye(3)[None], len(names), 0)
+    T = np.zeros((len(names), 3))
+    for side in ("Left", "Right"):
+        a, f = side + "Arm", side + "ForeArm"
+        if a not in POSE_A or f not in POSE_A or not all(k in bones and k in col for k in (a, f)):
+            continue
+        s0, e0 = np.array(bones[a].head_local), np.array(bones[f].head_local)
+        R1 = _rot_axis(POSE_A[a][0], POSE_A[a][1])
+        t1 = s0 - R1 @ s0
+        R2 = R1 @ _rot_axis(POSE_A[f][0], POSE_A[f][1])
+        t2 = R1 @ (e0 - _rot_axis(POSE_A[f][0], POSE_A[f][1]) @ e0) + t1
+        for n, j in col.items():
+            if n == a:
+                R[j], T[j] = R1, t1
+            elif n.startswith(side) and n[len(side):].startswith(("ForeArm", "Hand")):
+                R[j], T[j] = R2, t2
+    P = _lbs(V, Ws, R, T)
+    r = np.linalg.norm(P[Er[:, 0]] - P[Er[:, 1]], axis=1) / np.maximum(L0, 1e-9)
+    return int(((r < 0.6) | (r > 1.6)).sum())
+
+
+# sitting with the thighs level and the shins hanging, and a squat (model facing -Y)
+LEG_AIM_POSES = (((0.1, -1.0, 0.0), (0.05, 0.0, -1.0)),
+                 ((0.35, -0.9, 0.25), (0.15, 0.55, -0.82)))
+
+
+def leg_aim_stretch(V, E, W, names, bones):
+    return arm_bend_stretch(V, E, W, names, bones, LEG_AIM_POSES, ("UpLeg", "Leg", "Foot"))
 
 
 # sitting (as in the Sit Down clip, both ways round), the validation's mild step,
 # and a deep squat with the foot flat on the floor (Squat clip)
 BEND_POSES = ((92, -73, 19), (-92, 73, -19), (-35, 50, 0), (-74, 110, -34))
 MILD_POSE = ((-35, 50, 0), (35, -50, 0))
+
+
+HIP_BAND = (float(os.environ.get("AUTORIG_HIP_C", "0.5")), float(os.environ.get("AUTORIG_HIP_B", "0.8")))
+
+
+def hip_bands(V, W, names, bones):
+    """Pelvis -> thigh: the thigh takes over across an even band a little below the hip joint
+    (measured along the thigh), and gives up the weight it got above the joint (waist,
+    buttock). Distance-based weights let the thigh reach up into the pelvis, which tears
+    the groin and the buttock when the leg is raised (sitting, squatting)."""
+    col = {n: i for i, n in enumerate(names)}
+    if "Hips" not in col or "Hips" not in bones:
+        return None
+    ih = col["Hips"]
+    isp = col.get("Spine")
+    cx = float(bones["Hips"].head_local[0])
+    W = W.copy()
+    changed = False
+    for side in ("Left", "Right"):
+        un = side + "UpLeg"
+        if un not in col or un not in bones:
+            continue
+        b = bones[un]
+        hj, tl = np.array(b.head_local), np.array(b.tail_local)
+        L = float(np.linalg.norm(tl - hj))
+        if L < 1e-6:
+            continue
+        u = (tl - hj) / L
+        iu = col[un]
+        d = V - hj
+        s = d @ u
+        lat = np.linalg.norm(d - np.outer(s, u), axis=1)
+        thigh = (W[:, iu] > 0.7) & (s > 0.3 * L) & (s < 0.6 * L)
+        if thigh.sum() < 10:
+            continue
+        r = float(np.median(lat[thigh]))
+        sgn = 1.0 if hj[0] >= cx else -1.0
+        par = W[:, ih] + (W[:, isp] if isp is not None else 0.0)
+        tot = par + W[:, iu]
+        zone = ((tot > 0.6 * W.sum(1)) & ((V[:, 0] - cx) * sgn > -0.02 * L) & (s > -3.0 * r) & (s < 0.9 * L)
+                & (lat < 3.0 * r))
+        if not zone.any():
+            continue
+        c, bw = HIP_BAND[0] * r, HIP_BAND[1] * r
+        t = np.clip((s[zone] - c + bw) / (2 * bw), 0, 1)
+        wc = t * t * (3 - 2 * t)
+        tz, pz = tot[zone], par[zone]
+        fh = np.where(pz > 1e-9, W[zone, ih] / np.maximum(pz, 1e-9), 1.0)
+        W[zone, iu] = tz * wc
+        W[zone, ih] = tz * (1 - wc) * fh
+        if isp is not None:
+            W[zone, isp] = tz * (1 - wc) * (1 - fh)
+        changed = True
+    return W if changed else None
 
 
 def joint_bands(meshes, arm, names, Ws):
@@ -3084,6 +3665,16 @@ def joint_bands(meshes, arm, names, Ws):
         if n_purged and c < cost:
             W, cost = Wt, c
             kept.append(f"stray weights ({n_purged} vertices)")
+    if not os.environ.get("AUTORIG_NO_HIPBAND"):
+        Wt = hip_bands(V, W, names, bones)
+        if Wt is not None:
+            c = leg_bend_stretch(V, E, Wt, names, bones, BEND_POSES)
+            m0 = leg_bend_stretch(V, E, W, names, bones, MILD_POSE)
+            m1 = leg_bend_stretch(V, E, Wt, names, bones, MILD_POSE)
+            log(f"hip band: bent-leg stretch {cost} -> {c}, mild step {m0} -> {m1}")
+            if c + m1 < cost + m0:  # deep bends gain far more than a mild step may lose
+                W, cost = Wt, c
+                kept.append("hips")
     for pn, cn, k in JOINT_BANDS:
         if pn not in col or cn not in col or pn not in bones or cn not in bones:
             continue
@@ -4035,6 +4626,7 @@ def rig(a):
     meshes, animal = split_animal(meshes)
     FOLLOWERS[:] = props + animal
 
+    tune_shoulders = False  # joints from the GUI are kept as they are
     if E is not None:
         stage("orient")
         transform_meshes(meshes, Matrix(E["xform"]))
@@ -4115,6 +4707,9 @@ def rig(a):
         info["fingers"] = {}
         if not a.no_fingers:
             G, FI, rolls, info["fingers"] = add_fingers(meshes, J, vox["H"], not a.no_symmetry and not general, a.fingers)
+        if not general and os.environ.get("AUTORIG_ARMFIX", "1") != "0":
+            refine_arms(meshes, J, vox["H"], not a.no_symmetry, skip=list(info.get("surface_arms") or ()) + [acc_side])
+        tune_shoulders = not general
 
     def save_joints(path):
         with open(path, "w", encoding="utf-8") as f:
@@ -4123,6 +4718,29 @@ def rig(a):
                       f, default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o))
 
     stage("armature")
+    ACC_MESHES[:] = meshes
+    if tune_shoulders and a.skin == "voxel" and SHOULDER_TRIES and all(k in J for k in ("LeftArm", "RightArm")):
+        # where the upper arm pivots decides how the armpit folds and is hard to see on the
+        # mesh: rig with the shoulder joints a little further out along the upper arm too, and
+        # keep the one whose arms swing down / up and bend at the elbow with the fewest torn edges
+        def try_rig(f):
+            Jt = dict(J)
+            for s in ("Left", "Right"):
+                if s != acc_side and s + "ForeArm" in Jt:
+                    Jt[s + "Arm"] = np.asarray(J[s + "Arm"], float) + f * (np.asarray(J[s + "ForeArm"], float) - J[s + "Arm"])
+            at = build_armature(Jt, vox["H"], rolls)
+            nm, W = skin(meshes, at, vox, a.skin, a.falloff, Jt, G, FI, (GA, arm_masks), acc_side, write=False)
+            c = arm_cost(meshes, nm, W, at.data.bones)
+            drop_armature(at)
+            return c, f, Jt, nm, W
+        best = try_rig(0.0)
+        for f in SHOULDER_TRIES:
+            t = try_rig(f)
+            if t[0] >= 0.97 * best[0]:
+                break
+            best = t
+        log(f"shoulder joints {best[1]:.2f} of the upper arm further out: bent-arm stretch {best[0]}")
+        J = best[2]
     arm = build_armature(J, vox["H"], rolls)
 
     if a.detect_only:  # GUI step 1: show the detected joints for editing, rig later with --joints

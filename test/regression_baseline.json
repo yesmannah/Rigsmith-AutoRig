@@ -10,32 +10,32 @@
   "warnings": []
  },
  "cesiumman": {
-  "score": 97.5,
+  "score": 97.7,
   "rot": 0,
   "warnings": []
  },
  "brainstem": {
-  "score": 85.1,
+  "score": 85.2,
   "rot": 0,
   "warnings": []
  },
  "female02": {
-  "score": 83.8,
+  "score": 82.6,
   "rot": 0,
   "warnings": []
  },
  "elf_dae": {
-  "score": 84.6,
+  "score": 88.8,
   "rot": 0,
   "warnings": []
  },
  "elf_babylon": {
-  "score": 79.8,
+  "score": 77.8,
   "rot": 0,
   "warnings": []
  },
  "hvgirl": {
-  "score": 83.1,
+  "score": 92.4,
   "rot": 0,
   "warnings": []
  },
@@ -45,22 +45,22 @@
   "warnings": []
  },
  "male02": {
-  "score": 90.5,
+  "score": 96.0,
   "rot": 0,
   "warnings": []
  },
  "mixamo_fbx": {
-  "score": 97.4,
+  "score": 97.5,
   "rot": 0,
   "warnings": []
  },
  "readyplayerme": {
-  "score": 97.8,
+  "score": 98.3,
   "rot": 0,
   "warnings": []
  },
  "michelle": {
-  "score": 97.9,
+  "score": 98.6,
   "rot": 0,
   "warnings": []
  },
@@ -70,32 +70,32 @@
   "warnings": []
  },
  "robot_expressive": {
-  "score": 96.8,
+  "score": 99.8,
   "rot": 0,
   "warnings": []
  },
  "samba": {
-  "score": 97.5,
+  "score": 97.0,
   "rot": 0,
   "warnings": []
  },
  "seed_san": {
-  "score": 96.7,
+  "score": 96.6,
   "rot": 0,
   "warnings": []
  },
  "soldier": {
-  "score": 98.2,
+  "score": 97.8,
   "rot": 180,
   "warnings": []
  },
  "stormtrooper": {
-  "score": 92.8,
+  "score": 94.1,
   "rot": 0,
   "warnings": []
  },
  "vrm_twist": {
-  "score": 92.5,
+  "score": 95.4,
   "rot": 0,
   "warnings": []
  },
@@ -110,7 +110,7 @@
   "warnings": []
  },
  "xbot": {
-  "score": 97.4,
+  "score": 97.5,
   "rot": 0,
   "warnings": []
  },
@@ -120,17 +120,17 @@
   "warnings": []
  },
  "human_a": {
-  "score": 98.7,
+  "score": 96.9,
   "rot": 0,
   "warnings": []
  },
  "human_back": {
-  "score": 98.7,
+  "score": 96.9,
   "rot": 180,
   "warnings": []
  },
  "chibi": {
-  "score": 90.6,
+  "score": 88.5,
   "rot": 0,
   "warnings": []
  },
@@ -140,27 +140,27 @@
   "warnings": []
  },
  "human_t": {
-  "score": 99.2,
+  "score": 98.3,
   "rot": 0,
   "warnings": []
  },
  "CesiumMan_nobones": {
-  "score": 97.5,
+  "score": 97.7,
   "rot": 0,
   "warnings": []
  },
  "Walk_test": {
-  "score": 95.9,
+  "score": 97.4,
   "rot": 0,
   "warnings": []
  },
  "subject-1_refined": {
-  "score": 99.5,
+  "score": 99.9,
   "rot": 0,
   "warnings": []
  },
  "Soldier_nobones": {
-  "score": 98.2,
+  "score": 97.8,
   "rot": 180,
   "warnings": []
  }
