@@ -1,19 +1,72 @@
-# Rigsmith AutoRig: automatic humanoid rigging / skinning
+<div align="center">
 
-Give it a modelled character mesh: it places bones inside the body automatically, computes the skinning (weights),
-and exports FBX/GLB files that are ready to use in Unity or Unreal.
+# Rigsmith AutoRig
 
-## Requirements
+**Drop in a character. Get a game-ready rig.**
+
+Automatic humanoid rigging and skinning for 3D characters: bones, weights and test animations in seconds,
+exported as FBX / GLB for Unity and Unreal.
+
+[![Download](https://img.shields.io/github/v/release/yesmannah/Rigsmith-AutoRig?label=download&style=for-the-badge)](https://github.com/yesmannah/Rigsmith-AutoRig/releases/latest)
+![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue?style=for-the-badge)](LICENSE)
+
+![Rigsmith AutoRig](docs/screenshot.jpg)
+
+</div>
+
+## Why Rigsmith AutoRig
+
+- **One click from mesh to rig.** Joints are found from the shape of the body itself (no markers to place), then the
+  mesh is skinned with voxel-based weights that keep arms from sticking to the torso and legs from sticking together.
+- **Tuned for each character.** Elbow blending and the shoulder joint are chosen per model by bending the arms in a
+  test before the result is shown to you.
+- **You stay in control.** Every joint can be dragged, mirrored, box-selected or rotated as a chain in the 3D
+  viewport; weights can be painted by hand; joint layouts can be saved and reused on similar characters.
+- **Check it before you export.** 11 built-in test animations (walk, run, jump, sit, squat, dance, punch, kick, ...)
+  and a quality score for every rig. Mixamo, BVH and Unreal-mannequin animations can be retargeted onto the result.
+- **Ready for the engine.** Mixamo / Unity Humanoid bone names, optional twist, face and hair / cape / tail chain
+  bones, an Unreal preset with a root bone for root motion, batch rigging for whole folders.
+- **Works offline, on your PC.** Nothing is uploaded anywhere.
+
+### How it compares
+
+On a benchmark of 23 characters (game, scanned and MakeHuman bodies), each rig was posed in 6 poses (arms down,
+arms up, elbow curl, sit, squat, torso twist) and the mesh damage was measured the same way for every tool:
+
+| | Average deformation error (lower is better) | Better / same / worse per model |
+|---|---|---|
+| **Rigsmith AutoRig** | **3.15** | 10 / 7 / 6 |
+| AccuRIG | 4.48 | |
+
+The benchmark tools are in [`test/bench/tools`](test/bench/tools).
+
+## Download and run (Windows)
+
+1. Download **`Rigsmith-AutoRig-<version>-windows.zip`** from the
+   [latest release](https://github.com/yesmannah/Rigsmith-AutoRig/releases/latest) and unzip it anywhere.
+2. Run **`Rigsmith AutoRig.exe`**.
+
+That's all: Blender 3.6, which does the heavy computing in the background, is included in the zip. If you already have
+Blender 3.6 installed, the smaller `...-no-blender.zip` uses yours instead.
+
+## Run from source
+
 - Windows / macOS / Linux
-- **Blender 3.3 or newer** (used as the computing engine; it runs in the background with no window)
+- **Blender 3.3 or newer** (3.6 LTS recommended; it runs in the background with no window)
 - Python 3.8 or newer for the GUI
 - For the 3D viewport and drag and drop: `numpy`, `PyOpenGL`, `pyopengltk`, `tkinterdnd2` (see below)
 
-## How to run
+To build the Windows exe (with Blender inside) yourself:
+```powershell
+powershell -ExecutionPolicy Bypass -File build_exe.ps1 -Zip -Version v1.0.0
+```
+
+## How to use
 
 ### GUI
 Double-click the **`Rigsmith AutoRig` shortcut** (Rigsmith AutoRig.lnk): only the program window opens, with no command prompt.
-You can also open `Rigsmith AutoRig.pyw` directly (it runs with pythonw), or build a stand-alone **Rigsmith AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC, only Blender). If you move the folder, the shortcut's path breaks: use `Rigsmith AutoRig.pyw` or create the shortcut again.
+You can also open `Rigsmith AutoRig.pyw` directly (it runs with pythonw), or build a stand-alone **Rigsmith AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC; Blender 3.6 is copied in). If you move the folder, the shortcut's path breaks: use `Rigsmith AutoRig.pyw` or create the shortcut again.
 To see the log while developing, run:
 ```powershell
 python autorig.py
@@ -245,7 +298,16 @@ An armpit only counts when rays hit the torso at several consecutive points of t
 - `Rigsmith AutoRig.lnk`: Windows shortcut (runs without a console, with an icon)
 - `Rigsmith AutoRig.pyw`: launcher script without a console
 - `autorig.ico`: program icon
-- `build_exe.ps1`: builds `dist\Rigsmith AutoRig\Rigsmith AutoRig.exe` with PyInstaller (a folder you can copy anywhere; Blender 3.6 still has to be installed)
+- `build_exe.ps1`: builds `dist\Rigsmith AutoRig\Rigsmith AutoRig.exe` with PyInstaller and copies Blender 3.6 into it (a folder you can copy anywhere); `-NoBlender` leaves Blender out, `-Zip` also writes the release zips
+- `THIRD_PARTY.md`: licenses of Blender and the libraries bundled in the release
 - `test/`: sample models and test results
 - `test/run_regression.py`: rigs every test model and compares the quality score, orientation and warnings with `test/regression_baseline.json` (`--quick` for a few models, `--update` to accept new results as the baseline)
 - `test/free/`: validation on 24 free characters (models, results, `validation_sheet.png`, the 5 special models in `warned5_fixed.png`, the wolf pose in `nemetona_wolf_pose.png`)
+
+## License
+
+Rigsmith AutoRig is free software under the [GNU General Public License v3.0](LICENSE): you may use it (also
+commercially, and for the characters you rig, which stay yours), study it, change it and share it, as long as shared
+copies and changed versions stay under the same license with their source code.
+
+The release zip includes Blender 3.6 (GNU GPL) and a few libraries; see [THIRD_PARTY.md](THIRD_PARTY.md).

@@ -136,7 +136,10 @@ def gui(autorun=False):
         sty.map(f"UE.{orient}.TScrollbar", background=[("active", "#5a5a5a")])
 
     # ---------------- state variables (compatible with the settings file)
-    v_blender = tk.StringVar(value=st.get("blender") or find_blender() or "")
+    saved_blender = st.get("blender")
+    if not (saved_blender and os.path.isfile(saved_blender)):
+        saved_blender = None  # moved or uninstalled: look again (the release zip ships its own Blender)
+    v_blender = tk.StringVar(value=saved_blender or find_blender() or "")
     # start clean: model and output folder are only restored for --autorun
     v_input = tk.StringVar(value=st.get("input", "") if autorun else "")
     v_out = tk.StringVar(value=st.get("outdir", "") if autorun else "")

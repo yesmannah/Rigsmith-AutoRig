@@ -47,6 +47,11 @@ def find_blender():
     env = os.environ.get("BLENDER_PATH")
     if env and os.path.isfile(env):
         return env
+    # the release zip ships its own Blender next to the program
+    for exe in ("blender.exe", "blender"):
+        own = os.path.join(HERE, "blender", exe)
+        if os.path.isfile(own):
+            return own
     w = shutil.which("blender")
     if w:
         cands.append(w)
