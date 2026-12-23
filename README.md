@@ -19,8 +19,9 @@ exported as FBX / GLB for Unity and Unreal.
 
 - **One click from mesh to rig.** Joints are found from the shape of the body itself (no markers to place), then the
   mesh is skinned with voxel-based weights that keep arms from sticking to the torso and legs from sticking together.
-- **Tuned for each character.** Elbow blending and the shoulder joint are chosen per model by bending the arms in a
-  test before the result is shown to you.
+- **Tuned for each character.** Elbow, shoulder, hip and spine blending and the shoulder joint are chosen per model by
+  bending arms, legs and torso in a test before the result is shown to you. Fingers modelled as one piece (gloves,
+  fists) are blended where they join, if a curling test shows that it helps.
 - **You stay in control.** Every joint can be dragged, mirrored, box-selected or rotated as a chain in the 3D
   viewport; weights can be painted by hand; joint layouts can be saved and reused on similar characters.
 - **Check it before you export.** 11 built-in test animations (walk, run, jump, sit, squat, dance, punch, kick, ...)
@@ -66,26 +67,26 @@ powershell -ExecutionPolicy Bypass -File build_exe.ps1 -Zip -Version v1.0.0
 
 ### GUI
 Double-click the **`Rigsmith AutoRig` shortcut** (Rigsmith AutoRig.lnk): only the program window opens, with no command prompt.
-You can also open `Rigsmith AutoRig.pyw` directly (it runs with pythonw), or build a stand-alone **Rigsmith AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC; Blender 3.6 is copied in). If you move the folder, the shortcut's path breaks: use `Rigsmith AutoRig.pyw` or create the shortcut again.
+You can also open `Rigsmith AutoRig.pyw` directly (it runs with pythonw; give it a model file to open that model), or build a stand-alone **Rigsmith AutoRig.exe** with `build_exe.ps1` (needs no Python on the target PC; Blender 3.6 is copied in). If you move the folder, the shortcut's path breaks: use `Rigsmith AutoRig.pyw` or create the shortcut again.
 To see the log while developing, run:
 ```powershell
 python autorig.py
 ```
 1. Choose a **Character Model**, or **drop** a model file on the window (FBX, OBJ, GLB, GLTF, STL, PLY, DAE, BLEND). The model, without bones, appears in the 3D viewport right away.
-2. If the character is upside down, lying, or facing the wrong way, fix it with the **Orientation** buttons under the viewport: ↺ 90° / ↻ 90°, ⇄ Front / Back, ⇅ Upside Down, Tip Forward / Back 90°, Reset. The character should face the blue arrow on the floor. Once you turn it by hand, automatic orientation is off for that model.
-3. Check the options (each one has a short explanation under it in the Details panel).
+2. If the character is upside down, lying, or facing the wrong way, fix it with the **Orientation** buttons above the viewport: ↺ 90° / ↻ 90°, ⇄ Front / Back, ⇅ Upside Down, Tip Forward / Back 90°, Reset. The character should face the blue arrow on the floor. Once you turn it by hand, automatic orientation is off for that model.
+3. Check the options (each one has a short explanation under it in the panel on the left).
 4. Press **◎ Detect Joints** (F4). The joints are found and shown in the viewport in edit mode (nothing is rigged yet). Hover a dot to see which joint it is (for example "Left Knee · LeftLeg"); fix any joint that is off (see Edit Joints below).
 5. Press **▶ Auto Rig** (F5). The bones are built at the joints shown and the character is skinned. Auto Rig is available once the joints are detected. The result is not saved yet: it is shown in the viewport first.
 6. Check the result in the viewport.
-   - Views: Persp · Front · Back · Right · Left · Top · Bottom buttons. Left drag orbits, right (or middle) drag pans, the wheel zooms, F frames the whole model.
-   - Display: **Bones / Joints** (orange lines = bones, blue dots = joints, shown through the mesh), **Weights** (each vertex in the colour of the bone that moves it most), Mesh, Wire.
+   - Views: click the view's name at the bottom left (Perspective · Top · Bottom · Front · Back · Side). The list in the viewport header shows 1 to 4 views at once; double click a view to show it big, and again to go back. Joints are edited and weights painted in the main view; the others follow. Left drag orbits, right (or middle) drag pans, the wheel zooms, F frames the whole model, **Reset View** puts the camera back.
+   - Display: **Mesh**, **Bones** (orange lines = bones, blue dots = joints, shown through the mesh), **Weights** (each vertex in the colour of the bone that moves it most), **Grid**, **Wire**.
    - **▧ Preview Image**: shows the rendered rest pose and test pose in a new window.
-   - **▶ Test Animation**: opens a 3D player window with 11 test animations: Bend Test, Idle, Walk, Run, Jump, Sit Down, Squat, Wave, Dance, Punch, Kick. Pick one in the list on the left (↑ / ↓ switch, Space = play/pause, slider = frame). Walk, Run and Jump have root motion: the character really travels forward (the Hips bone moves), and the view zooms out to show the whole path. **🎥 Follow** keeps the camera on the character instead.
-   - **✥ Edit Joints**: if a joint is in the wrong place, turn this on and click a blue dot: its name stays next to it, and clicking an empty spot deselects it. Hovering any dot shows its name. Drag the dot to move it in the plane facing the camera, or drag one of its arrows (X red, Y green, Z blue) to move it along that axis only. Pink arcs at the elbows and knees show which way they bend: the see-through pink line is the forearm / shin when bent (forearms swing to the front, shins to the back). **🔒 Lock** (view toolbar) keeps the Front / Back / Right / Left / Top / Bottom views fixed while you edit: left drag pans instead of turning the camera (Persp still orbits). Pressing **Detect Joints** on a rig result goes back to joint editing with the joints exactly as you last placed them; for a fresh detection press Back to Unrigged first. **W** shows the move arrows, **E** shows rotation rings: drag a ring to turn every joint below the selected one around X / Y / Z, pivoting on the selected joint (for example select the shoulder and turn the whole arm). **Double-click** a dot to select it together with all joints below it (orange); moving it then moves the whole chain. **Shift + drag** on the view draws a box that adds every joint inside it to the selection (orange), **Ctrl + drag** removes them, **Shift + click** a dot adds or removes that one joint; the arrows then move all selected joints together. Plain left drag still turns the camera. **Mirror L/R** moves the matching joint on the other side, and **Reset** puts them all back. **Save… / Load…** store the joint positions in a file and load them onto another model (fitted to its height and position), handy for a series of similar characters. **Size** sets how big the move arrows and rotation rings are: they keep that size on screen whatever the zoom. While editing, **Ctrl+Z** undoes a joint move and **Ctrl+Shift+Z** (or Ctrl+Y) redoes it; outside Edit Joints these keys do nothing. **▶ Auto Rig** in the edit bar (or in the toolbar) builds the bones at your joints and computes the skinning; automatic detection is skipped. This also works on a rig result, to fix it and rig again.
+   - **▶ Test Animation**: opens a 3D player window with 11 test animations: Bend Test, Idle, Walk, Run, Jump, Sit Down, Squat, Wave, Dance, Punch, Kick. Pick one in the list on the left (↑ / ↓ switch, Space = play/pause, ← / → one frame, Home / End = first / last frame; the bar at the bottom also plays backwards, sets the speed and turns **Loop** on or off). Walk, Run and Jump have root motion: the character really travels forward (the Hips bone moves), and the view zooms out to show the whole path. **Follow** keeps the camera on the character instead.
+   - **✥ Edit Joints**: if a joint is in the wrong place, turn this on and click a blue dot: its name stays next to it, and clicking an empty spot deselects it. Hovering any dot shows its name. Drag the dot to move it in the plane facing the camera, or drag one of its arrows (X red, Y green, Z blue) to move it along that axis only. Pink arcs at the elbows and knees show which way they bend: the see-through pink line is the forearm / shin when bent (forearms swing to the front, shins to the back). **🔒 Lock** (view toolbar) keeps the Front / Back / Side / Top / Bottom views fixed while you edit: left drag pans instead of turning the camera (Perspective still orbits). Pressing **Detect Joints** on a rig result goes back to joint editing with the joints exactly as you last placed them; for a fresh detection press Back to Unrigged first. **W** shows the move arrows, **E** shows rotation rings: drag a ring to turn every joint below the selected one around X / Y / Z, pivoting on the selected joint (for example select the shoulder and turn the whole arm). **Double-click** a dot to select it together with all joints below it (orange); moving it then moves the whole chain. **Shift + drag** on the view draws a box that adds every joint inside it to the selection (orange), **Ctrl + drag** removes them, **Shift + click** a dot adds or removes that one joint; the arrows then move all selected joints together. Plain left drag still turns the camera. **Mirror L/R** moves the matching joint on the other side, and **Reset** puts them all back. **Save… / Load…** store the joint positions in a file and load them onto another model (fitted to its height and position), handy for a series of similar characters. **Size** sets how big the move arrows and rotation rings are: they keep that size on screen whatever the zoom. While editing, **Ctrl+Z** undoes a joint move and **Ctrl+Shift+Z** (or Ctrl+Y) redoes it; outside Edit Joints and Paint Weights these keys do nothing. **▶ Auto Rig** in the edit bar (or in the toolbar) builds the bones at your joints and computes the skinning; automatic detection is skipped. This also works on a rig result, to fix it and rig again.
 7. If it looks right, press **⭳ Save Result** (Ctrl+S). A window asks for the folder and the file formats (FBX, GLB, BLEND, any combination), shows the files that will be written, and saves them when you press Save. The last folder is remembered.
    If not, **↶ Back to Unrigged** discards the result and shows the model as before rigging, so you can change the orientation or settings and rig again.
 
-**🗋 New** (Ctrl+N) clears the model, output folder, viewport and result to start over. The program also starts empty every time.
+**↺ Reset** starts again: *Options Only* puts every option back to its default, *Model and Result Only* (Ctrl+N) clears the model, output folder, viewport and result, *Everything* does both. It asks first; no file is deleted. The program also starts empty every time.
 
 **Export Animations** under Validation adds the test animations chosen with **Choose…** to the exported file, one take (FBX) or animation (GLB) per clip. The choice applies when you rig.
 
@@ -94,10 +95,10 @@ python autorig.py
 - **Face Bones**: `Jaw`, `LeftEye`, `RightEye` under Head. Eyeballs modelled as separate pieces get the eye bones' weight; the jaw takes the lower face.
 - **Hair / Cape Chains**: long hair, ponytails, capes and tails hanging behind the body get a chain of 2–6 bones each (`HairA1…`, `Cape1…`, `Tail1…`), ready for jiggle / physics in the engine.
 
-**🖌 Paint Weights** (viewport toolbar, on a rig result): pick a bone in the list (or Ctrl+click the mesh for the bone that moves that spot most) and drag on the mesh. **Add / Subtract / Smooth**, **Radius** and **Strength** set the brush; only the front surface is painted. The selected bone's weight is shown as a heat map. Alt+drag orbits, ↶ or Ctrl+Z undoes a stroke. **✔ Apply** writes the painted weights into the rig result (4 bones per vertex, normalized); then Save Result saves them. The quality score is not recomputed after painting.
+**🖌 Paint Weights** (viewport toolbar, on a rig result): pick a bone in the list (or Ctrl+click the mesh for the bone that moves that spot most) and drag on the mesh. **Add / Subtract / Smooth**, **Radius** and **Strength** set the brush; only the front surface is painted. The selected bone's weight is shown as a heat map. Alt+drag orbits, ↶ or Ctrl+Z undoes a stroke, ↷ or Ctrl+Shift+Z (or Ctrl+Y) redoes it; the last 15 are kept until Apply. **✔ Apply** writes the painted weights into the rig result (4 bones per vertex, normalized); then Save Result saves them. The quality score is not recomputed after painting.
 
 **Test Animation window**
-- **¼× ½× 1× 2×** play the clip slower or faster.
+- The speed list (0.1x to 2x) plays the clip slower or faster. **Trail** draws the way of the hips on the ground.
 - **[ In** / **Out ]** set a loop range at the current frame (keys `[` and `]`); **⟲ All** loops the whole clip again.
 - **＋ Load Animation…** retargets an animation file onto the rig: Mixamo FBX (with or without skin), other FBX / GLB rigs with Mixamo, Unreal-mannequin or common bone names, or BVH motion capture. It appears in the list as a new clip and is saved into the rig result (exported with the other clips).
 
@@ -107,7 +108,7 @@ python autorig.py
 
 **☰ Batch** rigs many models one after another with the current settings (no joint editing): add files or a folder (or drop them on the window), choose an output folder (empty: a `rigged` folder next to each model), press Start. Each row shows the stage, quality score and time; Stop cancels after the current step.
 
-The **▾** next to Character Model lists recently opened models. While Detect Joints or Auto Rig runs, the status bar shows the elapsed time; **Esc** (or ■ Stop) cancels it.
+The **▾** next to Character Model lists recently opened models. While Detect Joints or Auto Rig runs, the Progress panel above the log shows the percentage and the elapsed time; **Esc** (or ■ Stop) cancels it.
 
 The 3D viewport and drag and drop need extra libraries. Without them the viewport shows install instructions.
 ```powershell
@@ -297,7 +298,7 @@ An armpit only counts when rays hit the torso at several consecutive points of t
 - `autorig_view.py`: the GUI's 3D viewport (OpenGL; shows the mesh, bones, weights and test animation)
 - `Rigsmith AutoRig.lnk`: Windows shortcut (runs without a console, with an icon)
 - `Rigsmith AutoRig.pyw`: launcher script without a console
-- `autorig.ico`: program icon
+- `autorig.ico`, `autorig_logo.png`: program icon and the logo in the window
 - `build_exe.ps1`: builds `dist\Rigsmith AutoRig\Rigsmith AutoRig.exe` with PyInstaller and copies Blender 3.6 into it (a folder you can copy anywhere); `-NoBlender` leaves Blender out, `-Zip` also writes the release zips
 - `THIRD_PARTY.md`: licenses of Blender and the libraries bundled in the release
 - `test/`: sample models and test results

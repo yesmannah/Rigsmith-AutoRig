@@ -67,7 +67,7 @@ def find_blender():
     cands = [c for c in cands if os.path.isfile(c)]
     if not cands:
         return None
-    # Blender 3.6 first: the version the release ships and the other Character Studio tools use
+    # Blender 3.6 first: the version the release ships and the other Actorsmith Studio tools use
     return sorted(set(cands), key=lambda c: (_ver_key(c) == (3, 6), _ver_key(c)), reverse=True)[0]
 
 

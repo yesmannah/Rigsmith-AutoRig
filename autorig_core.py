@@ -1680,7 +1680,41 @@ ACC_MESHES = []
 OFF_SKELETON_MAX = float(os.environ.get("AUTORIG_OFF_SKELETON_MAX", "0.25"))
 
 
-def symmetrize(J, H=None):
+def mesh_middle(V, H, cx):
+    """X of the plane that mirrors the model onto itself, near `cx`; `cx` itself when the model is not symmetric (a
+    pose, a bag on one side). The joints' own middle is off by what each of them is off, and a middle that is 1% of the
+    height out puts the inside of one leg on the other leg's bones."""
+    if len(V) < 50:
+        return cx
+    P = V[np.random.default_rng(0).choice(len(V), min(len(V), 1500), replace=False)]
+    from mathutils.kdtree import KDTree
+    tree = KDTree(len(V))
+    for i, v in enumerate(V):
+        tree.insert(v, i)
+    tree.balance()
+
+    def off(c):
+        Q = P * np.array([-1.0, 1.0, 1.0]) + np.array([2 * c, 0.0, 0.0])
+        return float(np.percentile([tree.find(q)[2] for q in Q], 60))
+    here, best, step = off(cx), cx, 0.005 * H
+    low = here
+    for c in cx + np.arange(-6, 7) * step:
+        d = off(c)
+        if d < low:
+            low, best = d, float(c)
+    while step > 0.0004 * H:
+        step *= 0.5
+        for c in (best - step, best + step):
+            d = off(c)
+            if d < low:
+                low, best = d, float(c)
+    if low < 0.006 * H and low < 0.7 * here:
+        log(f"middle of the body moved {(best - cx) / H * 100:+.1f}% of the height, onto the plane the model is symmetric about")
+        return best
+    return cx
+
+
+def symmetrize(J, H=None, V=None):
     pairs = [k[4:] for k in J if k.startswith("Left")]
     cx = np.mean([0.5 * (J["Left" + p][0] + J["Right" + p][0]) for p in pairs])
     # asymmetric poses (one hand on the hip): do not average a limb whose mirror image
@@ -1706,6 +1740,11 @@ def symmetrize(J, H=None):
     for k in J:
         if not (k.startswith("Left") or k.startswith("Right")):
             J[k] = np.array([cx, J[k][1], J[k][2]])
+    if V is not None and H is not None and not skip:
+        dx = mesh_middle(V, H, cx) - cx
+        if dx:
+            for k in J:
+                J[k] = J[k] + np.array([dx, 0.0, 0.0])
     return J
 
 
@@ -2309,7 +2348,7 @@ def _section_center(V, p, d, H, R=0.05, slab=0.012):
 
 
 SHOULDER_UP = float(os.environ.get("AUTORIG_SHOULDER_UP", "0.5"))
-SHOULDER_TRIES = tuple(float(x) for x in os.environ.get("AUTORIG_SHOULDER_TRIES", "0.1,0.2,0.3").split(",") if x)
+SHOULDER_TRIES = tuple(float(x) for x in os.environ.get("AUTORIG_SHOULDER_TRIES", "0.05,0.1,0.15").split(",") if x)
 
 
 def refine_arm(V, J, side, H):
@@ -2356,18 +2395,28 @@ def refine_arm(V, J, side, H):
     # turns sharply where it leaves the arm for the torso
     i1 = int(np.searchsorted(s, 0.5 * L0))
     ia = next((i for i in range(i1, ia) if turn(i) > 40), ia)
-    bend, ie = 0.0, None
+    # the elbow is about halfway between wrist and shoulder. The centre line also bends where a muscular upper arm
+    # meets the shoulder, often more than at a nearly straight elbow: bends count less the further they are from halfway
+    bend, ie, top = 0.0, None, 0.0
     for i in range(3, ia - 2):
-        if 0.25 * s[ia] <= s[i] <= 0.8 * s[ia]:
-            u, v = P[i] - P[i - 3], P[min(i + 3, ia)] - P[i]
-            a = math.degrees(math.acos(np.clip(u @ v / max(np.linalg.norm(u) * np.linalg.norm(v), 1e-12), -1, 1)))
-            if a > bend:
-                bend, ie = a, i
+        f = s[i] / s[ia]
+        if 0.33 <= f <= 0.76:
+            a = turn(i, 5)  # over a longer stretch than one dent of a low-poly arm
+            worth = a * math.exp(-((f - 0.54) / 0.2) ** 2)
+            if worth > top:
+                bend, ie, top = a, i, worth
+    if os.environ.get("AUTORIG_DEBUG"):
+        log(f"  {side} arm bends: " + " ".join(f"{s[i] / s[ia]:.2f}:{turn(i, 5):.0f}" for i in range(3, ia - 2)) + f"  -> {bend:.0f} worth {top:.0f}")
     if np.linalg.norm(P[ia] - S0) > np.linalg.norm(P[ia] - E0):
         # the section widened / turned on the forearm (a sleeve, a bracer): not the armpit
         log(f"{side} arm: mesh centre line stopped before the shoulder, voxel joints kept")
         return False
-    straight = ie is None or bend < 12
+    straight = ie is None or top < 10
+    # arms held out to the side are free of the body: the voxel elbow is good there, and a bend far from it is the edge
+    # of a glove or a sleeve
+    held_out = abs(S0[2] - W[2]) < 0.35 * L0
+    if not straight and held_out and np.linalg.norm(P[ie] - E0) > 0.03 * H:
+        straight = True
     if straight:
         ie = int(np.searchsorted(s, 0.45 * s[ia]))
     if ie >= ia:
@@ -2423,6 +2472,81 @@ def refine_arms(meshes, J, H, symmetric, skip=()):
         if side + "Shoulder" in J and "Neck" in J:
             sh = J[side + "Shoulder"]
             J[side + "Shoulder"] = np.array([sh[0], J[side + "Arm"][1], 0.5 * (J[side + "Arm"][2] + J["Neck"][2])])
+
+
+HEAD_HALF_WIDTH = 0.24  # of the body's height, up to the head: more than that is a big-headed character
+
+
+def refine_body(meshes, J, vox, info):
+    """Hips, knees, ankles, spine, neck and head where riggers put them.
+
+    The voxel detector finds places it can see: the crotch, the middle of the foot, the middle of the neck. The joints
+    are not there: the crotch of trousers or a coat hangs below the hip joints, the ankle is under the shin and not in
+    the middle of the foot, and the neck and head turn at the back of the neck. Checked against characters that came
+    with a skeleton (Mixamo, Ready Player Me, VRM and others)."""
+    H, zmin, V = vox["H"], float(vox["bmin"][2]), vox["V"]
+    if any(k not in J for k in ("LeftUpLeg", "RightUpLeg", "LeftFoot", "RightFoot", "Neck", "Head", "Hips")):
+        return
+    if (J["Neck"][2] - zmin) / H < 0.70:
+        # a big-headed character, about which human proportions say nothing; or a person under a tall helmet or with
+        # something held above the head: the arms are as long as a grown body's then
+        tall = (float(J["Neck"][2]) - zmin) / 0.86
+        arm = np.mean([np.linalg.norm(J[s + "ForeArm"] - J[s + "Arm"]) + np.linalg.norm(J[s + "Hand"] - J[s + "ForeArm"])
+                       for s in ("Left", "Right")]) if all(s + p in J for s in ("Left", "Right") for p in ("Arm", "ForeArm", "Hand")) else 0.0
+        above = V[V[:, 2] > float(J["Neck"][2]) + 0.03 * tall]
+        head = float(np.percentile(np.abs(above[:, 0] - J["Head"][0]), 80)) / tall if len(above) else 1.0
+        if os.environ.get("AUTORIG_DEBUG"):
+            log(f"   low neck: arm {arm / tall:.2f}, half width of what is above it {head:.2f} of the body")
+        if arm < 0.28 * tall or head > HEAD_HALF_WIDTH:
+            return
+        log(f"something above the head: the body itself is {tall / H:.2f} of the model's height")
+        H = tall
+    old_hip = 0.5 * (J["LeftUpLeg"][2] + J["RightUpLeg"][2])
+    crotch = float(info.get("crotch_z", old_hip))
+    hip = 0.35 * old_hip + 0.65 * (zmin + 0.535 * H)
+    if crotch > zmin + 0.40 * H and not info.get("robe"):  # the legs are really seen to part here
+        hip = float(np.clip(hip, crotch + 0.03 * H, crotch + 0.105 * H))
+    for side in ("Left", "Right"):
+        up, foot = J[side + "UpLeg"], J[side + "Foot"]
+        J[side + "UpLeg"] = np.array([up[0], up[1], hip])
+        ankle_z = zmin + 0.115 * (hip - zmin)
+        # the lower shin, just above the foot
+        z = zmin + 0.19 * (hip - zmin)
+        near = V[(np.abs(V[:, 2] - z) < 0.012 * H) & (np.hypot(V[:, 0] - foot[0], V[:, 1] - foot[1]) < 0.09 * H)]
+        y = foot[1]
+        if len(near) >= 6:
+            y = 0.5 * float(near[:, 1].min() + near[:, 1].max())
+        if y > foot[1]:  # the foot points to -Y, so the shin is behind the middle of the foot
+            foot = np.array([foot[0], min(y, foot[1] + 0.08 * H), foot[2]])
+        J[side + "Foot"] = np.array([foot[0], foot[1], max(ankle_z, foot[2])])
+        knee = J[side + "Leg"]
+        J[side + "Leg"] = np.array([knee[0], knee[1], J[side + "Foot"][2] + 0.49 * (hip - J[side + "Foot"][2])])
+    neck = J["Neck"]
+    J["Neck"] = neck = np.array([neck[0], neck[1] + 0.018 * H, neck[2]])
+    back = float(J["Head"][1])  # at most straight above the neck; a head further back than that stays there
+    back = max(back, min(back + 0.028 * H, neck[1]))
+    J["Head"] = np.array([J["Head"][0], back, J["Head"][2]])
+    J["HeadTop"] = np.array([J["Head"][0], J["Head"][1], J["HeadTop"][2]])
+    J["Hips"] = np.array([J["Hips"][0], J["Hips"][1], hip + 0.10 * (neck[2] - hip)])
+    for name, f in (("Spine", 0.27), ("Spine1", 0.50), ("Spine2", 0.73)):
+        if name in J:
+            J[name] = np.array([J[name][0], J[name][1], hip + f * (neck[2] - hip)])
+    log(f"hips {(old_hip - zmin) / H:.2f} -> {(hip - zmin) / H:.2f} H, ankles under the shins, head and neck at the back of the neck")
+
+
+def raise_shoulders(J, H, skip=None):
+    """The arm is followed along the middle of its flesh, but the shoulder joint sits in the upper part of it, under the
+    collar bone's end: a little higher with the arms held out, more with hanging arms, whose deltoid lies below it."""
+    for side in ("Left", "Right"):
+        if side == skip or side + "Arm" not in J or side + "ForeArm" not in J:
+            continue
+        a, d = np.asarray(J[side + "Arm"], float), np.asarray(J[side + "ForeArm"], float) - J[side + "Arm"]
+        hang = float(np.clip(-d[2] / max(np.linalg.norm(d), 1e-9) / 0.7, 0.0, 1.0))
+        up = (0.009 + 0.016 * hang) * H
+        up = min(up, max(0.0, float(J["Neck"][2]) - 0.01 * H - a[2])) if "Neck" in J else up
+        J[side + "Arm"] = a + np.array([0.0, 0.0, up])
+        if side + "Shoulder" in J:
+            J[side + "Shoulder"] = np.asarray(J[side + "Shoulder"], float) + np.array([0.0, 0.0, up])
 
 
 def mirror_fingers(J, rolls, src, dst, cx):
@@ -2906,6 +3030,9 @@ THICK_K = float(os.environ.get("AUTORIG_THICK_K", "0.7"))
 _VW_CACHE = {}
 
 
+SMOOTH_REACH = float(os.environ.get("AUTORIG_SMOOTH_REACH", "0.02"))  # of the height; longer edges blend less
+
+
 def voxel_weights(meshes, arm, vox, falloff=4.0, smooth_iter=3):
     solid, g, H = vox["solid"], vox["grid"], vox["H"]
     v = g.v
@@ -2994,12 +3121,17 @@ def voxel_weights(meshes, arm, vox, falloff=4.0, smooth_iter=3):
             e0, e1 = e[0::2], e[1::2]
             deg = np.bincount(e0, minlength=nm) + np.bincount(e1, minlength=nm)
             has = deg > 0
+            # neighbours blend less the further they are: on a low-poly model one edge spans half the torso, and
+            # blending across it put shoulder weight on the hips and thigh weight on the ankles
+            near = np.minimum(1.0, (SMOOTH_REACH * H / np.maximum(np.linalg.norm(Vm[e0] - Vm[e1], axis=1), 1e-9)) ** 2)
+            nsum = np.bincount(e0, weights=near, minlength=nm) + np.bincount(e1, weights=near, minlength=nm)
+            keep = 1.0 - 0.5 * nsum[has] / deg[has]
             for _ in range(smooth_iter):
                 Sm = np.zeros_like(Wm)
                 for bi in range(B):
-                    Sm[:, bi] = (np.bincount(e0, weights=Wm[e1, bi], minlength=nm)
-                                 + np.bincount(e1, weights=Wm[e0, bi], minlength=nm))
-                Wm[has] = 0.5 * Wm[has] + 0.5 * Sm[has] / deg[has, None]
+                    Sm[:, bi] = (np.bincount(e0, weights=near * Wm[e1, bi], minlength=nm)
+                                 + np.bincount(e1, weights=near * Wm[e0, bi], minlength=nm))
+                Wm[has] = keep[:, None] * Wm[has] + 0.5 * Sm[has] / deg[has, None]
         out.append(prune_weights(Wm))
     return names, out
 
@@ -3140,6 +3272,103 @@ def finger_skin(names, Ws, J, G, FI):
     return out
 
 
+CURLS = ((20, 35, 25), (50, 60, 40), (8, 12, 8))
+
+
+def curl_stretch(V, E, W, names, bones):
+    """Edges stretched or squashed (< 0.6x or > 1.6x) when the fingers curl: a relaxed hand, a fist, a slight bend."""
+    col = {n: i for i, n in enumerate(names)}
+    rel = W[:, [i for n, i in col.items() if is_finger(n)]].sum(1) > 0.01
+    Er = E[rel[E[:, 0]] | rel[E[:, 1]]]
+    if not len(Er):
+        return 0
+    L0 = np.linalg.norm(V[Er[:, 0]] - V[Er[:, 1]], axis=1)
+    Ws = W / np.maximum(W.sum(1, keepdims=True), 1e-9)
+    bad = 0
+    for curl in CURLS:
+        R, T = np.repeat(np.eye(3)[None], len(names), 0), np.zeros((len(names), 3))
+        for side in ("Left", "Right"):
+            for f in FINGERS:
+                Rb, tb = np.eye(3), np.zeros(3)
+                for i, deg in zip((1, 2, 3), curl):
+                    n = f"{side}Hand{f}{i}"
+                    if n not in col or n not in bones:
+                        break
+                    j = np.array(bones[n].head_local)
+                    Rl = np.array(Matrix.Rotation(math.radians(deg), 3, bones[n].matrix_local.to_3x3().col[0]))
+                    tb = Rb @ (j - Rl @ j) + tb
+                    Rb = Rb @ Rl
+                    R[col[n]], T[col[n]] = Rb, tb
+        P = _lbs(V, Ws, R, T)
+        r = np.linalg.norm(P[Er[:, 0]] - P[Er[:, 1]], axis=1) / np.maximum(L0, 1e-9)
+        bad += int(((r < 0.6) | (r > 1.6)).sum())
+    return bad
+
+
+def hand_seams(meshes, names, Ws, H, bones, rings=2, tries=(2, 4, 8)):
+    """Fingers modelled as one piece (a mitten, a glove, a fist) are skin that joins two fingers, and where one finger's
+    weight ends and the next one's begins the skin tears. Weights are blended there, and only there: fingers that are
+    apart have no edge between them and keep their own."""
+    hand = [i for i, n in enumerate(names) if is_finger(n) or n.endswith("Hand")]
+    if not hand:
+        return Ws
+    # vertices at one place (a seam in the UV map, faces that do not share corners) count as one, or the seam opens
+    V = np.concatenate([mesh_verts(o) for o in meshes])
+    _, rep = np.unique(np.round(V / (1e-5 * H)).astype(np.int64), axis=0, return_inverse=True)
+    rep = rep.ravel()
+    E, off = [], 0
+    for o in meshes:
+        e = np.empty(len(o.data.edges) * 2, np.int64)
+        o.data.edges.foreach_get("vertices", e)
+        E.append(e.reshape(-1, 2) + off)
+        off += len(o.data.vertices)
+    E_all = np.concatenate(E)
+    E = np.unique(np.sort(rep[E_all], axis=1), axis=0)
+    E = E[E[:, 0] != E[:, 1]]
+    if not len(E):
+        return Ws
+    e0, e1 = E[:, 0], E[:, 1]
+    n = int(rep.max()) + 1
+    W = np.concatenate(Ws).astype(np.float64)
+    count = np.bincount(rep, minlength=n)[:, None]
+    U = np.stack([np.bincount(rep, weights=W[:, b], minlength=n) for b in range(W.shape[1])], axis=1) / count
+    in_hand = U[:, hand].sum(1) > 0.05
+    torn = (in_hand[e0] | in_hand[e1]) & (np.abs(U[e0] - U[e1]).sum(1) > 1.0)
+    if not torn.any():
+        return Ws
+    zone = np.zeros(n, bool)
+    zone[e0[torn]] = zone[e1[torn]] = True
+    for _ in range(rings):
+        hit = zone[e0] | zone[e1]
+        zone[e0[hit]] = zone[e1[hit]] = True
+    deg = np.maximum(np.bincount(e0, minlength=n) + np.bincount(e1, minlength=n), 1)[zone, None]
+    cols = np.nonzero(U[zone].any(0))[0]
+    mine = zone[rep]
+    raw = E_all[mine[E_all[:, 0]] | mine[E_all[:, 1]]]
+    was = low = curl_stretch(V, raw, W, names, bones)
+    best = None
+    for k in range(1, max(tries) + 1):
+        mean = np.stack([np.bincount(e0, weights=U[e1, b], minlength=n) + np.bincount(e1, weights=U[e0, b], minlength=n)
+                         for b in cols], axis=1)[zone] / deg
+        U[np.ix_(zone, cols)] = 0.5 * U[np.ix_(zone, cols)] + 0.5 * mean
+        if k in tries:
+            Wt, Uz = W.copy(), np.zeros_like(U)
+            Uz[zone] = prune_weights(U[zone].astype(np.float32))
+            Wt[mine] = Uz[rep[mine]]
+            c = curl_stretch(V, raw, Wt, names, bones)
+            if c < low:
+                low, best = c, Wt
+    log(f"skin between joined fingers: curling stretch {was} -> {low}" + ("" if best is not None else " (left as it was)"))
+    if best is None:
+        return Ws
+    W = best
+    out, off = [], 0
+    for Wm in Ws:
+        out.append(W[off:off + len(Wm)].astype(np.float32))
+        off += len(Wm)
+    return out
+
+
 def weld_weights(meshes, Ws, H):
     """Vertices at the same position (split at UV seams / hard edges, or touching pieces)
     get the same weights, otherwise the mesh cracks open when it bends."""
@@ -3187,8 +3416,12 @@ def skin(meshes, arm, vox, method, falloff, J=None, G=None, FI=None, AM=(None, N
         Ws = accessory_weights(names, Ws, J, acc_side, vox["H"])
     if G is not None and any(is_finger(n) for n in names):
         Ws = finger_skin(names, Ws, J, G, FI or {})
+        if not os.environ.get("AUTORIG_NO_HANDSEAM"):
+            Ws = hand_seams(meshes, names, Ws, vox["H"], arm.data.bones)
     if not os.environ.get("AUTORIG_NO_BANDS"):
         Ws = joint_bands(meshes, arm, names, Ws)
+    if elbows and SHOULDER_BANDS and not os.environ.get("AUTORIG_NO_SHOULDERBAND"):
+        Ws = shoulder_bands(meshes, arm, names, Ws)
     if elbows and ELBOW_BANDS and not os.environ.get("AUTORIG_NO_ELBOWBAND"):
         Ws = elbow_bands(meshes, arm, names, Ws)
     if not os.environ.get("AUTORIG_NO_WELD"):
@@ -3346,6 +3579,100 @@ def elbow_bands(meshes, arm, names, Ws):
     return out
 
 
+SHOULDER_BANDS = tuple(float(x) for x in os.environ.get("AUTORIG_SHOULDER_BANDS", "0.2,0.28,0.36").split(",") if x)
+SHOULDER_BAND_TOL = float(os.environ.get("AUTORIG_SHOULDER_BAND_TOL", "1.0"))
+
+
+def _shoulder_band(V, W, names, bones, side, b_frac):
+    """Torso -> arm across a band of +-b_frac x upper arm length centred on the shoulder joint. The distance weights
+    change over well outside the joint, because the shoulder bone ends there too: a lowered arm then leaves the
+    deltoid behind and folds a deep crease under it. None if the shoulder can't be measured."""
+    col = {n: i for i, n in enumerate(names)}
+    a, f, c = side + "Arm", side + "ForeArm", side + "Shoulder"
+    if not all(k in col and k in bones for k in (a, f, c)):
+        return None
+    j, e = np.array(bones[a].head_local), np.array(bones[f].head_local)
+    up = e - j
+    lp = np.linalg.norm(up)
+    if lp < 1e-6:
+        return None
+    up = up / lp
+    out = np.array([1.0 if side == "Left" else -1.0, 0.0, 0.0])
+    if up @ out < 0.5:  # hanging arms lie against the ribs: a band across the joint would take them along
+        return None
+    n = up + out
+    n /= np.linalg.norm(n)
+    armc = [i for m, i in col.items() if m.startswith(side) and m[len(side):].startswith(("Arm", "ForeArm", "Hand"))]
+    tot = np.maximum(W.sum(1), 1e-9)
+    old = W[:, armc].sum(1) / tot
+    s_ = (V - j) @ n
+    lat = np.linalg.norm((V - j) - np.outer((V - j) @ up, up), axis=1)
+    ring = (old > 0.6) & (s_ > 0.15 * lp) & (s_ < 0.6 * lp)
+    if ring.sum() < 6:
+        return None
+    rad = float(np.percentile(lat[ring], 75))
+    b = b_frac * lp
+    t = np.clip((s_ + b) / (2 * b), 0, 1)
+    want = t * t * (3 - 2 * t)
+    fade = np.clip((2.6 * rad - lat) / (0.9 * rad), 0, 1)
+    # beyond the joint only what already hangs on the arm a little: not the ribs or a collar next to it
+    fade = fade * np.where(s_ > 0, np.clip((old - 0.03) / 0.07, 0, 1), 1.0) * (np.abs(s_) < 1.5 * b)
+    new = old + fade * (want - old)
+    # the half of the torso that stays is shared out as before; what was all arm gives to the shoulder bone
+    Wt = W.copy()
+    grow = np.where(old > 1e-4, new / np.maximum(old, 1e-4), 0.0)
+    Wt[:, armc] *= grow[:, None]
+    fresh = old <= 1e-4
+    Wt[fresh, col[a]] = (new * tot)[fresh]
+    rest = [i for i in range(W.shape[1]) if i not in armc]
+    left = 1.0 - old
+    shrink = np.where(left > 1e-4, (1.0 - new) / np.maximum(left, 1e-4), 0.0)
+    Wt[:, rest] *= shrink[:, None]
+    full = left <= 1e-4
+    Wt[full, col[c]] += ((1.0 - new) * tot)[full]
+    return Wt
+
+
+def shoulder_bands(meshes, arm, names, Ws):
+    """Moves the change from torso to arm onto the shoulder joint, unless that tears more edges than the distance
+    weights do when the arms swing down / up."""
+    bones = arm.data.bones
+    V = np.concatenate([mesh_verts(o) for o in meshes])
+    W = np.concatenate(Ws).astype(np.float64)
+    E, off = [], 0
+    for o in meshes:
+        e = np.zeros(len(o.data.edges) * 2, np.int64)
+        o.data.edges.foreach_get("vertices", e)
+        E.append(e.reshape(-1, 2) + off)
+        off += len(o.data.vertices)
+    E = np.concatenate(E) if E else np.zeros((0, 2), np.int64)
+    cost0 = cost = arm_bend_stretch(V, E, W, names, bones)
+    mild0 = mild = arm_mild_stretch(V, E, W, names, bones)
+    msg = []
+    for side in ("Left", "Right"):
+        best = None
+        for b in SHOULDER_BANDS:
+            Wt = _shoulder_band(V, W, names, bones, side, b)
+            if Wt is None:
+                break
+            c, m = arm_bend_stretch(V, E, Wt, names, bones), arm_mild_stretch(V, E, Wt, names, bones)
+            if os.environ.get("AUTORIG_DEBUG"):
+                log(f"   shoulder band {side} {b}: {cost} -> {c}, mild {mild} -> {m}")
+            if c <= SHOULDER_BAND_TOL * cost and m <= mild0 + max(2, 0.05 * mild0) and (best is None or c < best[1]):
+                best = (b, c, m, Wt)
+        if best is not None:
+            cost, mild, W = best[1:]
+            msg.append(f"{side} {best[0]:.2f}")
+    if not msg:
+        return Ws
+    log(f"shoulder band ({', '.join(msg)} of the upper arm): bent-arm stretch {cost0} -> {cost}, mild {mild0} -> {mild}")
+    out, off = [], 0
+    for Wm in Ws:
+        out.append(prune_weights(W[off:off + len(Wm)].astype(np.float32)))
+        off += len(Wm)
+    return out
+
+
 LIMB_PART_PURITY = float(os.environ.get("AUTORIG_LIMB_PURITY", "0.75"))
 
 
@@ -3430,7 +3757,8 @@ def _lbs(V, Ws, R, T):
 
 def leg_bend_stretch(V, E, W, names, bones, poses):
     """Edges stretched or squashed (< 0.6x or > 1.6x) when the legs bend: linear blend skinning
-    in numpy for the given (thigh, knee, ankle) angles about world X (the model faces -Y)."""
+    in numpy for the given (thigh, knee, ankle) angles about world X (the model faces -Y); a pose of
+    two such triples bends the left and the right leg differently."""
     col = {n: i for i, n in enumerate(names)}
     legs = [j for n, j in col.items() if (limb_chain(n) or "").endswith("Leg")]
     rel = (W[:, legs].sum(1) > 0.01) if legs else np.zeros(len(V), bool)
@@ -3439,10 +3767,11 @@ def leg_bend_stretch(V, E, W, names, bones, poses):
         return 0
     L0 = np.linalg.norm(V[Er[:, 0]] - V[Er[:, 1]], axis=1)
     bad = 0
-    for a_thigh, a_knee, a_ankle in poses:
+    for pose in poses:
         R = np.repeat(np.eye(3)[None], len(names), 0)
         T = np.zeros((len(names), 3))
         for side in ("Left", "Right"):
+            a_thigh, a_knee, a_ankle = pose[side == "Right"] if isinstance(pose[0], tuple) else pose
             up, lg = side + "UpLeg", side + "Leg"
             if up not in col or lg not in col or up not in bones or lg not in bones:
                 continue
@@ -3586,12 +3915,15 @@ def leg_aim_stretch(V, E, W, names, bones):
 # and a deep squat with the foot flat on the floor (Squat clip)
 BEND_POSES = ((92, -73, 19), (-92, 73, -19), (-35, 50, 0), (-74, 110, -34))
 MILD_POSE = ((-35, 50, 0), (35, -50, 0))
+# one leg forward, the other back: shows weight of one leg on the other, which no pose with both legs alike can
+STRIDE_POSES = (((-35, 50, 0), (15, 20, 0)), ((15, 20, 0), (-35, 50, 0)))
 
 
-HIP_BAND = (float(os.environ.get("AUTORIG_HIP_C", "0.5")), float(os.environ.get("AUTORIG_HIP_B", "0.8")))
+# centre below the hip joint and half width of the change from pelvis to thigh, in thigh radii; the best one is taken
+HIP_BANDS = ((0.5, 0.8), (0.3, 1.1), (0.1, 1.3))
 
 
-def hip_bands(V, W, names, bones):
+def hip_bands(V, W, names, bones, band=HIP_BANDS[0]):
     """Pelvis -> thigh: the thigh takes over across an even band a little below the hip joint
     (measured along the thigh), and gives up the weight it got above the joint (waist,
     buttock). Distance-based weights let the thigh reach up into the pelvis, which tears
@@ -3629,7 +3961,7 @@ def hip_bands(V, W, names, bones):
                 & (lat < 3.0 * r))
         if not zone.any():
             continue
-        c, bw = HIP_BAND[0] * r, HIP_BAND[1] * r
+        c, bw = band[0] * r, band[1] * r
         t = np.clip((s[zone] - c + bw) / (2 * bw), 0, 1)
         wc = t * t * (3 - 2 * t)
         tz, pz = tot[zone], par[zone]
@@ -3640,6 +3972,101 @@ def hip_bands(V, W, names, bones):
             W[zone, isp] = tz * (1 - wc) * (1 - fh)
         changed = True
     return W if changed else None
+
+
+SPINE_CHAIN = ("Hips", "Spine", "Spine1", "Spine2")
+
+
+def part_legs(V, W, names, bones, width):
+    """Takes the weight of one leg off the other. Where thighs or knees touch, distance through the body leads from one
+    leg into the other, and a few percent of a leg that strides away tear the skin. `width` is the half width of the
+    strip between the legs, as a share of the body height, across which one leg hands over to the other."""
+    col = {n: i for i, n in enumerate(names)}
+    side = {}
+    for s in ("Left", "Right"):
+        side[s] = [i for n, i in col.items() if limb_chain(n) == s + "Leg"]
+    if not side["Left"] or not side["Right"]:
+        return None
+    # which leg a vertex belongs to: the one whose bones are nearer, whatever the stance
+    away = {}
+    for s in side:
+        parts = [bones[names[i]] for i in side[s] if names[i] in bones]
+        away[s] = np.min([seg_dist(V, np.array(b.head_local), np.array(b.tail_local)) for b in parts], axis=0)
+    H = float(np.ptp(V[:, 2]))
+    x = 0.5 * (away["Right"] - away["Left"])
+    t = np.clip((x / max(width * H, 1e-9) + 1) / 2, 0, 1)
+    left = t * t * (3 - 2 * t)
+    both = W[:, side["Left"]].sum(1), W[:, side["Right"]].sum(1)
+    Wt = W.copy()
+    mixed = np.minimum(*both) > 1e-6
+    for own, other, keep in (("Left", "Right", left), ("Right", "Left", 1 - left)):
+        mine, theirs = (both[0], both[1]) if own == "Left" else (both[1], both[0])
+        # on its own side a leg takes over what the other one had, in the proportions it has there itself
+        gain = np.where(mixed & (keep > 0.5), theirs * (2 * keep - 1), 0.0)
+        Wt[:, side[own]] *= (1 + gain / np.maximum(mine, 1e-9))[:, None]
+        Wt[:, side[other]] *= np.where(mixed & (keep > 0.5), 2 - 2 * keep, 1.0)[:, None]
+    return Wt
+
+
+def spine_bands(V, W, names, bones):
+    """Shares the torso's weight out again among pelvis and spine so that each takes over from the one below at its own
+    joint. Distance weights change over halfway along the bones, which lets the lowest spine bone reach down over the
+    hips. How much of a vertex belongs to the torso at all (and not to an arm, a leg or the neck) stays as it is."""
+    col = {n: i for i, n in enumerate(names)}
+    if not all(n in col and n in bones for n in SPINE_CHAIN):
+        return None
+    ends = [np.array(bones[n].head_local) for n in SPINE_CHAIN] + [np.array(bones["Spine2"].tail_local)]
+    axis = ends[-1] - ends[0]
+    if np.linalg.norm(axis) < 1e-6 or axis[2] < 0.8 * np.linalg.norm(axis):  # sitting, crawling: up is not along the spine
+        return None
+    axis = axis / np.linalg.norm(axis)
+    at = [float((e - ends[0]) @ axis) for e in ends]
+    if min(b - a for a, b in zip(at, at[1:])) <= 1e-6:
+        return None
+    s = (V - ends[0]) @ axis
+    rise = []
+    for i in (1, 2, 3):
+        half = 0.7 * min(at[i] - at[i - 1], at[i + 1] - at[i])
+        t = np.clip((s - at[i] + half) / (2 * half), 0, 1)
+        rise.append(t * t * (3 - 2 * t))
+    share = (1 - rise[0], rise[0] * (1 - rise[1]), rise[0] * rise[1] * (1 - rise[2]), rise[0] * rise[1] * rise[2])
+    idx = [col[n] for n in SPINE_CHAIN]
+    total = W[:, idx].sum(1)
+    Wt = W.copy()
+    for i, w in zip(idx, share):
+        Wt[:, i] = total * w
+    return Wt
+
+
+def torso_stretch(V, E, W, names, bones, poses=(("X", 14), ("X", -9), ("Y", 10), ("Z", 14))):
+    """Edges stretched or squashed (< 0.6x or > 1.6x) when the spine bends forward, back, sideways and twists; the
+    angle is that of each of the three spine joints."""
+    col = {n: i for i, n in enumerate(names)}
+    rel = W[:, [col[n] for n in SPINE_CHAIN]].sum(1) > 0.01
+    Er = E[rel[E[:, 0]] | rel[E[:, 1]]]
+    if not len(Er):
+        return 0
+    L0 = np.linalg.norm(V[Er[:, 0]] - V[Er[:, 1]], axis=1)
+    Ws = W / np.maximum(W.sum(1, keepdims=True), 1e-9)
+    below = {n for n in names if n == "Hips" or (limb_chain(n) or "").endswith("Leg") or n.startswith("Animal")}
+    bad = 0
+    for ax, deg in poses:
+        R = np.repeat(np.eye(3)[None], len(names), 0)
+        T = np.zeros((len(names), 3))
+        Rb, tb = np.eye(3), np.zeros(3)
+        for n in SPINE_CHAIN[1:]:
+            j = np.array(bones[n].head_local)
+            Rl = _rot_axis(ax, deg)
+            tb = Rb @ (j - Rl @ j) + tb
+            Rb = Rb @ Rl
+            R[col[n]], T[col[n]] = Rb, tb
+        for n, i in col.items():
+            if n not in below and n not in SPINE_CHAIN:
+                R[i], T[i] = Rb, tb
+        P = _lbs(V, Ws, R, T)
+        r = np.linalg.norm(P[Er[:, 0]] - P[Er[:, 1]], axis=1) / np.maximum(L0, 1e-9)
+        bad += int(((r < 0.6) | (r > 1.6)).sum())
+    return bad
 
 
 def joint_bands(meshes, arm, names, Ws):
@@ -3666,15 +4093,45 @@ def joint_bands(meshes, arm, names, Ws):
             W, cost = Wt, c
             kept.append(f"stray weights ({n_purged} vertices)")
     if not os.environ.get("AUTORIG_NO_HIPBAND"):
-        Wt = hip_bands(V, W, names, bones)
-        if Wt is not None:
+        m0 = leg_bend_stretch(V, E, W, names, bones, MILD_POSE)
+        best = None
+        for band in HIP_BANDS:
+            Wt = hip_bands(V, W, names, bones, band)
+            if Wt is None:
+                break
             c = leg_bend_stretch(V, E, Wt, names, bones, BEND_POSES)
-            m0 = leg_bend_stretch(V, E, W, names, bones, MILD_POSE)
             m1 = leg_bend_stretch(V, E, Wt, names, bones, MILD_POSE)
-            log(f"hip band: bent-leg stretch {cost} -> {c}, mild step {m0} -> {m1}")
-            if c + m1 < cost + m0:  # deep bends gain far more than a mild step may lose
+            log(f"hip band {band}: bent-leg stretch {cost} -> {c}, mild step {m0} -> {m1}")
+            # deep bends gain far more than a mild step may lose
+            if c + m1 < (cost + m0 if best is None else best[0]):
+                best = (c + m1, c, Wt)
+        if best is not None:
+            cost, W = best[1:]
+            kept.append("hips")
+    if not os.environ.get("AUTORIG_NO_SPINEBAND"):
+        Wt = spine_bands(V, W, names, bones)
+        if Wt is not None:
+            t0, t1 = torso_stretch(V, E, W, names, bones), torso_stretch(V, E, Wt, names, bones)
+            c = leg_bend_stretch(V, E, Wt, names, bones, BEND_POSES)
+            log(f"spine bands: bent-torso stretch {t0} -> {t1}, bent-leg stretch {cost} -> {c}")
+            if t1 + c < t0 + cost:
                 W, cost = Wt, c
-                kept.append("hips")
+                kept.append("spine")
+    if not os.environ.get("AUTORIG_NO_LEGPART"):
+        s0 = s1 = leg_bend_stretch(V, E, W, names, bones, STRIDE_POSES)
+        for width in (0.01, 0.025):
+            Wt = part_legs(V, W, names, bones, width)
+            if Wt is None:
+                break
+            st, c = leg_bend_stretch(V, E, Wt, names, bones, STRIDE_POSES), leg_bend_stretch(V, E, Wt, names, bones, BEND_POSES)
+            if os.environ.get("AUTORIG_DEBUG"):
+                log(f"   legs apart {width}: striding {s0} -> {st}, bent legs {cost} -> {c}")
+            if st < s1 and c <= 1.02 * cost + 5:
+                s1, best = st, (c, Wt)
+        if s1 < s0:
+            cost, W = best
+            kept.append("legs apart")
+            log(f"weight of one leg on the other removed: striding stretch {s0} -> {s1}")
     for pn, cn, k in JOINT_BANDS:
         if pn not in col or cn not in col or pn not in bones or cn not in bones:
             continue
@@ -4699,7 +5156,9 @@ def rig(a):
         info["acc_side"] = acc_side
         general = info.get("detector") == "general"
         if not a.no_symmetry and not general:  # a sitting / running pose is not symmetric
-            J = symmetrize(J, vox["H"])
+            J = symmetrize(J, vox["H"], vox["V"])
+        if not general and info.get("detector") is None:
+            refine_body(meshes, J, vox, info)
         for k in ("Hips", "Neck", "Head", "LeftArm", "LeftForeArm", "LeftHand", "LeftUpLeg", "LeftLeg", "LeftFoot"):
             if k in J:
                 log(f"  {k:12s} {np.round(J[k], 3).tolist()}")
@@ -4709,6 +5168,8 @@ def rig(a):
             G, FI, rolls, info["fingers"] = add_fingers(meshes, J, vox["H"], not a.no_symmetry and not general, a.fingers)
         if not general and os.environ.get("AUTORIG_ARMFIX", "1") != "0":
             refine_arms(meshes, J, vox["H"], not a.no_symmetry, skip=list(info.get("surface_arms") or ()) + [acc_side])
+        if not general and info.get("detector") is None:
+            raise_shoulders(J, vox["H"], acc_side)
         tune_shoulders = not general
 
     def save_joints(path):

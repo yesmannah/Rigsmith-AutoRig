@@ -4,7 +4,7 @@ Rigsmith AutoRig 3D viewport (tkinter + OpenGL)
 Reads the .npz written by the engine (autorig_core.py --view) and shows the mesh, bones, weight colours and test animation.
 Coordinates are Blender world coordinates as they are (Z up, front -Y).
 
-Controls: left drag = orbit, right/middle drag = pan, wheel = zoom, F = frame all
+Controls: left drag = orbit, right/middle drag = pan, wheel = zoom, F = frame all, double click = one of several views big
 """
 import math
 import os
@@ -38,6 +38,120 @@ VIEWS = {
     "top": (0.0, 90.0, False),
     "bottom": (0.0, -90.0, False),
 }
+
+
+# the names of the views and the screen layouts, the same as in the other programs of Actorsmith Studio
+VIEW_NAMES = {"persp": "Perspective", "top": "Top", "bottom": "Bottom", "front": "Front", "back": "Back",
+              "right": "Side (Right)", "left": "Side (Left)"}
+# key -> (label, rectangles of the views, what the added views show at first); the first rectangle is the main view
+LAYOUTS = {
+    "1": ("1 View", [(0, 0, 1, 1)], []),
+    "2h": ("2 Views: side by side", [(0, 0, .5, 1), (.5, 0, .5, 1)], ["right"]),
+    "2v": ("2 Views: one above the other", [(0, 0, 1, .5), (0, .5, 1, .5)], ["top"]),
+    "3l": ("3 Views: big on the left", [(0, 0, .6, 1), (.6, 0, .4, .5), (.6, .5, .4, .5)], ["top", "right"]),
+    "3t": ("3 Views: big on top", [(0, 0, 1, .6), (0, .6, .5, .4), (.5, .6, .5, .4)], ["right", "front"]),
+    "3c": ("3 Views: three columns", [(1 / 3, 0, 1 / 3, 1), (0, 0, 1 / 3, 1), (2 / 3, 0, 1 / 3, 1)], ["front", "right"]),
+    "4": ("4 Views: 2 x 2", [(.5, 0, .5, .5), (0, 0, .5, .5), (0, .5, .5, .5), (.5, .5, .5, .5)], ["top", "right", "bottom"]),
+}
+BACKGROUND = (0.16, 0.17, 0.19)
+
+
+def transport_icon(kind, size, colour=(0xec, 0xec, 0xec)):
+    """A playback icon as PNG data for tk.PhotoImage: first, back, reverse, play, pause, next, last. Drawn as shapes,
+    the same in every program (the characters for them come out as emoji on Windows)."""
+    import base64
+    import struct
+    import zlib
+    tri = lambda x0, x1: lambda x, y: 0 <= (x - x0) / (x1 - x0) <= 1 and abs(y - 16) <= 8 * (1 - (x - x0) / (x1 - x0))
+    box = lambda x0, w: lambda x, y: x0 <= x <= x0 + w and 8 <= y <= 24
+    parts = dict(play=[tri(11, 24)], reverse=[tri(21, 8)], pause=[box(10, 4), box(18, 4)], first=[box(8, 3), tri(23, 11)],
+                 last=[tri(9, 21), box(21, 3)], back=[tri(19, 9), box(21, 2.5)], next=[box(8.5, 2.5), tri(13, 23)],
+                 down=[lambda x, y: abs(x - 16) <= 7 and abs(y - 20 + abs(x - 16)) <= 2],
+                 knob=[lambda x, y: (x - 16) ** 2 + (y - 16) ** 2 <= 256])[kind]
+    n, u, rows = 4, 32.0 / size, b""
+    for j in range(size):
+        rows += b"\0"
+        for i in range(size):
+            hits = sum(any(p((i + (a + .5) / n) * u, (j + (b + .5) / n) * u) for p in parts) for a in range(n) for b in range(n))
+            rows += bytes((*colour, 255 * hits // (n * n)))
+    chunk = lambda tag, data: struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+    return base64.b64encode(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
+                            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+class SeekBar(tk.Canvas):
+    """The position in the playback bar: a click jumps there, a drag moves it. The same look as in the other programs."""
+
+    def __init__(self, parent, k, bg, seek):
+        super().__init__(parent, height=int(18 * k), width=int(60 * k), bg=bg, highlightthickness=0, bd=0)
+        self.k, self.seek, self.first, self.last, self.now = k, seek, 0, 0, 0
+        self.knob = tk.PhotoImage(data=transport_icon("knob", int(10 * k), (0xe6, 0xe6, 0xe6)))
+        self.bind("<Configure>", lambda e: self.show())
+        self.bind("<Button-1>", self.pick)
+        self.bind("<B1-Motion>", self.pick)
+
+    def show(self, now=None, first=None, last=None):
+        self.now = self.now if now is None else now
+        self.first = self.first if first is None else first
+        self.last = self.last if last is None else last
+        r, y, w = self.knob.width() / 2, self.winfo_height() / 2, max(self.winfo_width(), 20)
+        x = r + (w - 2 * r) * (self.now - self.first) / max(self.last - self.first, 1)
+        self.delete("all")
+        for a, b, colour in ((r, w - r, "#101010"), (r, x, "#4a4a4a")):
+            if b > a:
+                self.create_line(a, y, b, y, fill=colour, width=int(4 * self.k), capstyle="round")
+        self.create_image(x, y, image=self.knob)
+
+    def pick(self, e):
+        r = self.knob.width() / 2
+        if self.last > self.first:
+            part = (e.x - r) / max(self.winfo_width() - 2 * r, 1)
+            self.seek(self.first + round(min(max(part, 0.0), 1.0) * (self.last - self.first)))
+
+
+class Views:
+    """Several views of one model in a frame. The main view does everything; the others show what it shows, each with its
+    own camera. They are made when a layout first needs them."""
+
+    def __init__(self, holder, main, on_new=None):
+        self.holder, self.main, self.on_new = holder, main, on_new
+        self.key, self.big, self.kinds = "1", None, {}
+        main.on_double = self.toggle_big
+        self.arrange()
+
+    def set(self, key):
+        self.key, self.big = key if key in LAYOUTS else "1", None
+        kinds = LAYOUTS[self.key][2]
+        while len(self.main.mirrors) < len(kinds):
+            v = Viewport(self.holder, bg=self.main.bgc)
+            v.is_mirror, v.on_double = True, self.toggle_big
+            self.main.mirrors.append(v)
+            if self.on_new:
+                self.on_new(v)
+        for v, kind in zip(self.main.mirrors, kinds):
+            v.set_view(kind)
+        self.arrange()
+
+    def toggle_big(self, view):
+        """Double click: that view alone, or back to all of them. With one view: reset it."""
+        if self.key == "1":
+            return view.reset_view()
+        self.big = None if self.big is not None else view
+        self.arrange()
+
+    def arrange(self):
+        rects = LAYOUTS[self.key][1]
+        for i, v in enumerate([self.main] + self.main.mirrors):
+            shown = i < len(rects) and self.big in (None, v)
+            v.show_axes = self.key == "1" or self.big is v
+            if not shown:
+                v.place_forget()
+                continue
+            x, y, w, h = (0, 0, 1, 1) if self.big is v else rects[i]
+            gap = 0 if self.big is v else 1  # a thin line between the views
+            v.place(relx=x, rely=y, relwidth=w, relheight=h, x=gap if x else 0, y=gap if y else 0,
+                    width=-gap if x else 0, height=-gap if y else 0)
+        self.main.request()
 
 
 def load_view(path):
@@ -112,7 +226,7 @@ def joint_label(name):
 
 
 class Viewport(OpenGLFrame):
-    def __init__(self, parent, bg=(0.11, 0.11, 0.11), on_change=None, **kw):
+    def __init__(self, parent, bg=BACKGROUND, on_change=None, **kw):
         super().__init__(parent, **kw)
         self.bgc = bg
         self.on_change = on_change
@@ -122,6 +236,13 @@ class Viewport(OpenGLFrame):
         self.show_bones = True
         self.show_weights = False
         self.wire = False
+        self.show_grid = True
+        self.show_trail = True   # animation player: the way of the hips on the floor
+        self.show_axes = True    # the X Y Z cross at the bottom right
+        self.mirrors = []        # more views of the same model (see Views): they show what this one shows
+        self.is_mirror = False
+        self.on_double = None    # double click outside joint editing
+        self._kept = False
         self.show_front = True  # blue arrow on the floor pointing to the front (-Y)
         # joint editing: click a joint dot and drag it (in the plane facing the camera)
         self.edit = False
@@ -140,7 +261,9 @@ class Viewport(OpenGLFrame):
         self.on_edit = None      # called with the viewport after a joint moved / was selected
         self.playing = False
         self._play_job = None
-        self.speed = 1.0         # playback speed (0.25 - 2)
+        self.speed = 1.0         # playback speed (0.1 - 2)
+        self.direction = 1       # 1 forward, -1 backwards
+        self.repeat = True       # start again at the end of the clip or the loop range
         self.loop = None         # (first, last) frame range played in a loop, or None for the whole clip
         self._acc = 0.0
         # weight painting (after rigging): left drag paints the weight of paint_bone
@@ -152,7 +275,7 @@ class Viewport(OpenGLFrame):
         self.on_paint = None     # called after each stroke
         self._brush_at = None
         self._pw = None          # dense painted weights (vertices x bones)
-        self._paint_undo = []
+        self._paint_undo, self._paint_redo = [], []
         self._pending = False
         self.view_name = "persp"
         self.lock_view = False   # Front / Back / ... views: left drag pans instead of orbiting
@@ -169,8 +292,16 @@ class Viewport(OpenGLFrame):
         # name tags: one follows the mouse over a joint, one stays on the selected joint
         tag = dict(font=("Segoe UI", 9), bd=0, padx=6, pady=2)
         self._tip = tk.Label(self, bg="#20232a", fg="#e8e8e8", **tag)
-        self._seltag = tk.Label(self, bg="#5a4d12", fg="#fff3b0", **dict(tag, font=("Segoe UI", 9, "bold")))
+        self._seltag = tk.Label(self, bg="#5a4d12", fg="#fff3b0", **dict(tag, font=("Segoe UI Semibold", 9)))
         self._seltag_at = None
+        # the name of the view, bottom left; a click opens the list of views
+        k = self.winfo_fpixels("1i") / 96.0
+        self._viewtag = tk.Label(self, text="Perspective  ▾", bg="#1e2024", fg="#c8ccd4", cursor="hand2",
+                                 **dict(tag, padx=int(10 * k), pady=int(3 * k), font=("Segoe UI Semibold", 9)))
+        self._viewtag.place(x=int(8 * k), rely=1.0, y=-int(6 * k), anchor="sw")
+        self._viewtag.bind("<Button-1>", lambda e: self._choose_view())
+        self._viewtag.bind("<Enter>", lambda e: self._viewtag.configure(bg="#282c34", fg="#ffffff"))
+        self._viewtag.bind("<Leave>", lambda e: self._viewtag.configure(bg="#1e2024", fg="#c8ccd4"))
         self._click_at = None
         self.after(50, self._clip_children)
         self.bind("<Escape>", lambda e: self.deselect())
@@ -198,6 +329,7 @@ class Viewport(OpenGLFrame):
         self._jtree = None
         self._undo, self._redo, self._before = [], [], None
         self.model = m
+        self._kept = keep_camera
         self.frame = 0
         self._posed = None
         if m is not None and not keep_camera:
@@ -228,6 +360,40 @@ class Viewport(OpenGLFrame):
         self.yaw, self.pitch, self.persp = VIEWS[name]
         self.request()
         self._changed()
+
+    def reset_view(self):
+        """The camera as it was at the start: the view's own direction, the whole model (or its way) in sight."""
+        self.set_view(self.view_name if self.view_name in VIEWS else "persp")
+        self.fit_path() if self.anim_at_zero and not self.follow else self.frame_all()
+
+    def _choose_view(self):
+        menu, now = tk.Menu(self, tearoff=False, font=("Segoe UI", 9), bg="#242424", fg="#c8c8c8", activebackground="#0070e0", activeforeground="#ffffff",
+                            selectcolor="#c8c8c8", bd=0, relief="flat"), tk.StringVar(self, value=self.view_name)
+        for name, text in VIEW_NAMES.items():
+            menu.add_radiobutton(label=text, variable=now, value=name, command=lambda name=name: self.set_view(name))
+        menu.now = now
+        menu.tk_popup(self._viewtag.winfo_rootx(), self._viewtag.winfo_rooty() + self._viewtag.winfo_height())
+
+    def _mirror_of(self, main):
+        """Show what the main view shows, from this view's own camera."""
+        new, old = self.model is not main.model, self.frame
+        self.model = main.model
+        if self.model is None:
+            return self.request()
+        if new:
+            self.frame_all()
+            if main.anim_at_zero and not main.follow:
+                self.anim_at_zero = True
+                self.fit_path()
+        for name in ("frame", "show_mesh", "show_bones", "show_weights", "show_grid", "show_trail", "wire", "lock_view",
+                     "anim_at_zero", "follow", "zmin"):
+            setattr(self, name, getattr(main, name))
+        if self.follow and self.anim_at_zero and not new and self.frame != old:
+            p = self.hip_path()
+            d = p[self.frame] - p[old]
+            self.target = self.target + np.array([d[0], d[1], 0.0], np.float32)
+        self._posed = main._pose()  # posed once, drawn in every view
+        self.request()
 
     # ------------------------------------------------------------ animation
     def hip_path(self):
@@ -270,13 +436,16 @@ class Viewport(OpenGLFrame):
         self.request()
         self._changed()
 
-    def next_frame(self, k=1):
-        """frame k steps ahead, wrapping inside the loop range (or the whole clip)"""
+    def span(self):
+        """(first, last) frame that is played: the loop range or the whole clip"""
         n = self.n_frames
         a, b = self.loop if self.loop else (0, n - 1)
         a, b = max(0, min(a, n - 1)), max(0, min(b, n - 1))
-        if b < a:
-            a, b = b, a
+        return min(a, b), max(a, b)
+
+    def next_frame(self, k=1):
+        """frame k steps ahead, wrapping inside the loop range (or the whole clip)"""
+        a, b = self.span()
         f = self.frame + k
         if f < a or f > b:
             f = a + (f - a) % (b - a + 1)
@@ -296,7 +465,13 @@ class Viewport(OpenGLFrame):
             k = int(self._acc)
             self._acc -= k
             if k:
-                self.set_frame(self.next_frame(k))
+                a, b = self.span()
+                f = self.frame + k * self.direction
+                if not self.repeat and (f >= b if self.direction > 0 else f <= a):
+                    self.set_frame(b if self.direction > 0 else a)
+                    self._play_job = None
+                    return self.stop()
+                self.set_frame(self.next_frame(k * self.direction))
             self._play_job = self.after(step, tick)
         tick()
         self._changed()
@@ -311,8 +486,22 @@ class Viewport(OpenGLFrame):
             self._play_job = None
         self._changed()
 
-    def toggle_play(self):
-        self.stop() if self.playing else self.play()
+    def toggle_play(self, direction=1):
+        """Play in a direction (1 forward, -1 backwards), or pause when it is already playing that way."""
+        if self.playing and direction == self.direction:
+            return self.stop()
+        self.stop()
+        self.direction = direction
+        a, b = self.span() if self.has_rig else (0, 0)
+        if not self.repeat and self.frame == (b if direction > 0 else a):  # at the end: start over
+            self.set_frame(a if direction > 0 else b)
+        self.play()
+
+    def seek(self, f):
+        """go to a frame (kept inside the clip); playing stops"""
+        if self.has_rig:
+            self.stop()
+            self.set_frame(max(0, min(int(f), self.n_frames - 1)))
 
     def _changed(self):
         if self.on_change:
@@ -365,7 +554,7 @@ class Viewport(OpenGLFrame):
             for h in {self.winfo_id(), u.GetParent(self.winfo_id())}:
                 if h:
                     u.SetWindowLongW(h, -16, u.GetWindowLongW(h, -16) | 0x02000000)  # WS_CLIPCHILDREN
-            for lbl in (self._tip, self._seltag):
+            for lbl in (self._tip, self._seltag, self._viewtag):
                 lbl.update_idletasks()
                 h = lbl.winfo_id()
                 u.SetWindowLongW(h, -16, u.GetWindowLongW(h, -16) | 0x04000000)  # WS_CLIPSIBLINGS
@@ -421,6 +610,9 @@ class Viewport(OpenGLFrame):
 
     def _double(self, e):
         if not (self.edit and self.can_edit):
+            if self.on_double and not self.paint:
+                self._drag = None
+                self.on_double(self)
             return
         if e.state & 0x0005:  # a quick second Shift / Ctrl click toggles like the first one, never chain-selects
             return self._press(e, "rot")
@@ -652,6 +844,7 @@ class Viewport(OpenGLFrame):
             if self.paint_bone is not None:
                 self._paint_undo.append(self._pw.copy())
                 del self._paint_undo[:-15]
+                self._paint_redo.clear()
                 self._read_depth()
                 self._drag = ("paint", e.x, e.y)
                 self._paint_at(e.x, e.y)
@@ -900,6 +1093,12 @@ class Viewport(OpenGLFrame):
 
     # ------------------------------------------------------------ GL
     def request(self):
+        text = VIEW_NAMES.get(self.view_name, "Free View") + "  ▾"
+        if self._viewtag.cget("text") != text:
+            self._viewtag.configure(text=text)
+        for v in self.mirrors:
+            if v.winfo_manager():
+                v._mirror_of(self)
         if not self._pending:
             self._pending = True
             self.after_idle(self._redraw_now)
@@ -949,26 +1148,25 @@ class Viewport(OpenGLFrame):
         n = int(math.ceil(s * 1.2 / step))
         cx, cy = round(self.target[0] / step) * step, round(self.target[1] / step) * step
         z = self.zmin
-        GL.glLineWidth(1.0)
-        GL.glBegin(GL.GL_LINES)
-        for i in range(-n, n + 1):
-            a = 0.35 if i == 0 else 0.18
-            GL.glColor4f(0.5, 0.5, 0.5, a)
-            GL.glVertex3f(cx + i * step, cy - n * step, z)
-            GL.glVertex3f(cx + i * step, cy + n * step, z)
-            GL.glVertex3f(cx - n * step, cy + i * step, z)
-            GL.glVertex3f(cx + n * step, cy + i * step, z)
-        GL.glEnd()
-        # world axes at the origin of the grid: X red, Y green
-        GL.glLineWidth(2.0)
-        GL.glBegin(GL.GL_LINES)
-        GL.glColor4f(0.85, 0.3, 0.3, 0.8)
-        GL.glVertex3f(cx - n * step, 0, z)
-        GL.glVertex3f(cx + n * step, 0, z)
-        GL.glColor4f(0.45, 0.75, 0.3, 0.8)
-        GL.glVertex3f(0, cy - n * step, z)
-        GL.glVertex3f(0, cy + n * step, z)
-        GL.glEnd()
+        if self.show_grid:  # every fifth line brighter, the X axis red, the Y axis green
+            GL.glLineWidth(1.0)
+            GL.glBegin(GL.GL_LINES)
+            for i in range(-n, n + 1):
+                for at, axis, line in ((cx + i * step, (0.25, 0.43, 0.21), ((cx + i * step, cy - n * step), (cx + i * step, cy + n * step))),
+                                       (cy + i * step, (0.55, 0.22, 0.20), ((cx - n * step, cy + i * step), (cx + n * step, cy + i * step)))):
+                    major = round(at / step) % 5 == 0
+                    GL.glColor3f(*(axis if abs(at) < 0.01 * step else (0.33, 0.34, 0.37) if major else (0.25, 0.26, 0.28)))
+                    for x, y in line:
+                        GL.glVertex3f(x, y, z)
+            GL.glEnd()
+        if self.show_trail and self.anim_at_zero and self.has_rig:  # the way of the hips; the part already played is brighter
+            p = self.hip_path()
+            GL.glLineWidth(2.0)
+            GL.glBegin(GL.GL_LINE_STRIP)
+            for i, (x, y, _) in enumerate(p):
+                GL.glColor3f(*((0.2, 0.6, 1.0) if i <= self.frame else (0.11, 0.33, 0.55)))
+                GL.glVertex3f(float(x), float(y), z + 0.002 * self.size)
+            GL.glEnd()
         if self.show_front and self.model is not None:
             # front arrow on the floor: characters should face -Y
             lo, hi = self.model["V"].min(0), self.model["V"].max(0)
@@ -1038,6 +1236,37 @@ class Viewport(OpenGLFrame):
             self._brush_circle(w, h)
         if self._box is not None:
             self._box_rect(w, h)
+        if self.show_axes and self.view_name in ("persp", "free"):
+            self._axes(w, h)
+
+    def _axes(self, w, h):
+        """the X Y Z cross at the bottom right: which way the camera looks"""
+        k = max(1.0, self.winfo_fpixels("1i") / 96.0)
+        r, u, f = self._basis()
+        GL.glMatrixMode(GL.GL_PROJECTION)
+        GL.glLoadIdentity()
+        GL.glOrtho(0, w, 0, h, -1, 1)
+        GL.glMatrixMode(GL.GL_MODELVIEW)
+        GL.glLoadIdentity()
+        GL.glDisable(GL.GL_LIGHTING)
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        c = np.array([w - 48 * k, 32 * k])
+        letters = {0: ((-1, -1, 1, 1), (-1, 1, 1, -1)), 1: ((-1, 1, 0, 0), (1, 1, 0, 0), (0, 0, 0, -1)),
+                   2: ((-1, 1, 1, 1), (1, 1, -1, -1), (-1, -1, 1, -1))}
+        GL.glLineWidth(1.8 * k)
+        GL.glBegin(GL.GL_LINES)
+        for a in sorted(range(3), key=lambda a: -f[a]):  # far axes first
+            GL.glColor3f(*((0.88, 0.28, 0.24), (0.42, 0.76, 0.29), (0.24, 0.55, 0.94))[a])
+            d = np.array([r[a], u[a]]) * k
+            GL.glVertex2f(*c)
+            GL.glVertex2f(*(c + 20 * d))
+            at = c + 28 * d
+            for x0, y0, x1, y1 in letters[a]:
+                GL.glVertex2f(at[0] + 3 * k * x0, at[1] + 3.6 * k * y0)
+                GL.glVertex2f(at[0] + 3 * k * x1, at[1] + 3.6 * k * y1)
+        GL.glEnd()
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glEnable(GL.GL_LIGHTING)
 
     # elbows and knees bend around fixed rig axes (as in the test animations):
     # elbow: forearm swings to the front (around Z), knee: shin swings back (around X)
@@ -1193,7 +1422,7 @@ class Viewport(OpenGLFrame):
         T = m["T"].astype(np.int64)
         E = np.vstack([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]])
         self._edges = np.unique(np.sort(E, 1), axis=0)
-        self._paint_undo = []
+        self._paint_undo, self._paint_redo = [], []
         self._pal_wc = m["WC"].copy()
         self._heat()
         return True
@@ -1221,8 +1450,18 @@ class Viewport(OpenGLFrame):
                 self.on_paint(self)
 
     def paint_undo(self):
-        if self._paint_undo:
-            self._pw = self._paint_undo.pop()
+        return self._paint_step(self._paint_undo, self._paint_redo)
+
+    def paint_redo(self):
+        return self._paint_step(self._paint_redo, self._paint_undo)
+
+    def clear_paint_history(self):
+        self._paint_undo, self._paint_redo = [], []
+
+    def _paint_step(self, src, dst):
+        if src and self._pw is not None:
+            dst.append(self._pw)
+            self._pw = src.pop()
             self._sync(np.nonzero(self._skin)[0])
             if self.on_paint:
                 self.on_paint(self)

@@ -25,7 +25,7 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 # Blender runs the engine scripts with its own Python, so they sit next to the exe as plain files.
 $dst = "dist\Rigsmith AutoRig"
-foreach ($f in "autorig_core.py", "autorig_anim.py", "autorig_extras.py", "autorig.ico", "README.md", "THIRD_PARTY.md", "LICENSE") {
+foreach ($f in "autorig_core.py", "autorig_anim.py", "autorig_extras.py", "autorig.ico", "autorig_logo.png", "README.md", "THIRD_PARTY.md", "LICENSE") {
     Copy-Item $f $dst -Force
 }
 

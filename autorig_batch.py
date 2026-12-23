@@ -43,7 +43,7 @@ def open_batch(ui):
     # table
     mid = tk.Frame(win, bg=C["bg"])  # packed after the bottom bars, so they always keep their room
     sty = ttk.Style(win)
-    sty.configure("Batch.Treeview", background="#121212", fieldbackground="#121212", foreground=C["text"],
+    sty.configure("Batch.Treeview", bordercolor=C["border"], lightcolor=C["input"], darkcolor=C["input"], background="#121212", fieldbackground="#121212", foreground=C["text"],
                   rowheight=px(22), borderwidth=0, font=F)
     sty.configure("Batch.Treeview.Heading", background=C["header"], foreground=C["bright"], font=FB, relief="flat")
     sty.map("Batch.Treeview", background=[("selected", C["accent"])], foreground=[("selected", "#ffffff")])
@@ -68,9 +68,7 @@ def open_batch(ui):
     row.pack(fill="x", side="bottom", padx=px(10), pady=(0, px(8)))
     tk.Label(row, text="Output folder", bg=C["bg"], fg=C["text"], font=F).pack(side="left")
     v_out = tk.StringVar(value=st.get("batch_out") or ui["outdir"] or "")
-    tk.Entry(row, textvariable=v_out, bg=C["input"], fg=C["text"], relief="flat", bd=0, font=F, highlightthickness=1,
-             highlightbackground=C["border"], highlightcolor=C["accent"], insertbackground=C["text"]).pack(
-        side="left", fill="x", expand=True, padx=px(8), ipady=px(3))
+    ttk.Entry(row, textvariable=v_out, font=F).pack(side="left", fill="x", expand=True, padx=px(8))
     ui["button"](row, "…", lambda: v_out.set(filedialog.askdirectory(parent=win, title="Output folder") or v_out.get()),
                  "small").pack(side="left")
     tk.Label(win, text="Empty: a 'rigged' folder next to each model.  Uses the settings of the main window "

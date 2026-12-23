@@ -6,6 +6,7 @@ Rigsmith AutoRig - automatic bone placement / rigging / skinning
 
 Uses Blender (3.3 or newer) as a background engine. The actual processing is in autorig_core.py.
 """
+import base64
 import json
 import math
 import os
@@ -16,7 +17,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
+import bar_icons
+import studio_link
 from autorig_engine import *  # noqa: F401,F403  (find_blender, rig_args, run_job, cli, ...)
 from autorig_engine import HERE, SETTINGS, MODEL_EXTS, STAGE_KO, SKIN_CHOICES, CLIP_LIST, EXTRA_BONES, PRESETS, cli
 
@@ -25,32 +29,53 @@ from autorig_engine import HERE, SETTINGS, MODEL_EXTS, STAGE_KO, SKIN_CHOICES, C
 # ----------------------------------------------------------------------------
 THEME = {
     "bg": "#151515",        # gaps between window / panels
-    "panel": "#1a1a1a",     # row background
+    "panel": "#242424",     # row background
     "panel2": "#242424",    # panel body / toolbar
     "header": "#2f2f2f",    # category header
     "header_h": "#383838",
-    "row_h": "#262626",     # row hover
+    "row_h": "#2a2a2a",     # row hover
+    "row_line": "#1b1b1b",  # line under a row
     "input": "#0f0f0f",     # input field
-    "border": "#3a3a3a",
-    "text": "#c0c0c0",
-    "bright": "#f0f0f0",
-    "dim": "#7a7a7a",
+    "border": "#383838",
+    "text": "#c8c8c8",
+    "bright": "#e6e6e6",
+    "dim": "#808080",
     "accent": "#0070e0",
-    "accent_h": "#1a88ff",
+    "accent_h": "#1a85f0",
     "btn": "#383838",
     "btn_h": "#4a4a4a",
-    "ok": "#56d364",
-    "warn": "#e3b341",
-    "err": "#f85149",
-    "stage": "#58a6ff",
+    "ok": "#5ec26a",
+    "warn": "#f0a030",
+    "err": "#ff6b6b",
+    "stage": "#9cc8ff",
 }
 SKIN_SHORT = {"voxel": "Voxel (recommended)", "heat": "Bone Heat", "auto": "Auto"}
 
 
-def gui(autorun=False):
+def work_folder():
+    """A temporary folder for this window only, and the open file that marks it as in use (Windows does not delete an
+    open file). Folders of windows that are gone are removed; those of other open windows hold unsaved results."""
+    base = os.path.join(tempfile.gettempdir(), "AutoRig")
+    os.makedirs(base, exist_ok=True)
+    for name in os.listdir(base):
+        folder = os.path.join(base, name)
+        lock = os.path.join(folder, "in_use")
+        try:
+            if os.path.isfile(lock):
+                os.remove(lock)
+            elif time.time() - os.path.getmtime(folder) < 86400:  # a version without the mark may be using it
+                continue
+            shutil.rmtree(folder, ignore_errors=True) if os.path.isdir(folder) else os.remove(folder)
+        except OSError:
+            continue  # its window is open
+    folder = tempfile.mkdtemp(prefix="run_", dir=base)
+    return folder, open(os.path.join(folder, "in_use"), "w")
+
+
+def gui(autorun=False, model=None):
     import time
     import tkinter as tk
-    from tkinter import ttk, filedialog, messagebox
+    from tkinter import ttk, filedialog, messagebox, font as tkfont
 
     if os.name == "nt":  # keep text sharp on high-DPI screens
         try:
@@ -78,10 +103,9 @@ def gui(autorun=False):
     except Exception:
         TkinterDnD = DND_FILES = None
 
+    KEEP = "Confirm" if studio_link.active() else "Save Result"  # what keeps a result: inside Actorsmith Studio, and alone
     # results go to a work folder first; 'Save Result' copies them to the output folder
-    WORK = os.path.join(tempfile.gettempdir(), "AutoRig")
-    shutil.rmtree(WORK, ignore_errors=True)
-    os.makedirs(WORK, exist_ok=True)
+    WORK, work_lock = work_folder()
 
     C = THEME
     root = TkinterDnD.Tk() if TkinterDnD else tk.Tk()
@@ -93,13 +117,13 @@ def gui(autorun=False):
     F = ("Segoe UI", 9)
     FB = ("Segoe UI Semibold", 9)
     FS = ("Segoe UI", 8)
-    FT = ("Segoe UI Semibold", 11)
-    FM = ("Consolas", 9)
+    FT = ("Segoe UI Semibold", 12)
+    FM = ("Segoe UI", 9)  # the log: as the Progress text above it
 
     root.title("Rigsmith AutoRig")
     root.configure(bg=C["bg"])
     root.geometry(f"{px(1280)}x{px(820)}")
-    root.minsize(px(1000), px(640))
+    root.minsize(px(1180), px(640))
 
     def dark_titlebar(win):
         if os.name != "nt":
@@ -117,23 +141,70 @@ def gui(autorun=False):
         except Exception:
             pass
 
-    # window icon: blue diamond
-    icon = tk.PhotoImage(width=32, height=32)
-    for y in range(32):
-        for x in range(32):
-            d = abs(x - 15.5) + abs(y - 15.5)
-            if d <= 14.5:
-                icon.put(C["bg"] if 6 <= d <= 8.5 else C["accent"], (x, y))
-    root.iconphoto(True, icon)
+    try:  # window icon, also for every dialog
+        root.iconbitmap(default=os.path.join(HERE, "autorig.ico"))
+    except tk.TclError:
+        pass
+
+    def soft_frames(style, px, field, edge, focus, off, off_edge, behind):
+        """Fields with round corners and scroll bars with a round handle, as in the Qt programs."""
+        keep = style.master.soft = []
+
+        def photo(*args, **kw):
+            keep.append(tk.PhotoImage(master=style.master, data=bar_icons.box(*args, **kw)))
+            return keep[-1]
+        size, r = px(24), px(3)
+        for name in ("TEntry", "TCombobox", "TSpinbox"):
+            style.configure(name, background=behind)
+            style.map(name, background=[])
+        style.element_create("Soft.field", "image", photo(size, size, r, field, edge),
+                             ("disabled", photo(size, size, r, off, off_edge)), ("focus", photo(size, size, r, field, focus)),
+                             ("active", photo(size, size, r, field, "#5a5a5a")), border=r + 1, padding=0, sticky="nswe")
+        for name, area in (("TEntry", "Entry"), ("TCombobox", "Combobox")):
+            inside = [(area + ".padding", {"expand": "1", "sticky": "nswe", "children": [(area + ".textarea", {"sticky": "nswe"})]})]
+            if name == "TCombobox":
+                inside.insert(0, (style.layout(name)[0][1]["children"][0][0], {"side": "right", "sticky": ""}))
+            style.layout(name, [("Soft.field", {"sticky": "nswe", "children": inside})])
+        wide = px(10)
+        handle = lambda colour: photo(wide, px(24), px(4), colour, margin=max(1, px(1)))
+        style.element_create("Soft.thumb", "image", handle("#575757"), ("pressed", handle("#808080")), ("active", handle("#808080")),
+                             border=(0, px(6)), padding=0, sticky="nswe")
 
     sty = ttk.Style(root)
     sty.theme_use("clam")
+    sty.configure(".", font=F)
+    root.option_add("*Font", F)  # for everything that names no font; Windows would use Malgun Gothic on a Korean one
     for orient in ("Vertical", "Horizontal"):
         sty.layout(f"UE.{orient}.TScrollbar", [(f"{orient}.Scrollbar.trough", {
-            "sticky": "nswe", "children": [(f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
-        sty.configure(f"UE.{orient}.TScrollbar", troughcolor=C["panel2"], background="#3d3d3d",
-                      bordercolor=C["panel2"], lightcolor="#3d3d3d", darkcolor="#3d3d3d", arrowsize=px(9))
-        sty.map(f"UE.{orient}.TScrollbar", background=[("active", "#5a5a5a")])
+            "sticky": "nswe", "children": [("Soft.thumb" if orient == "Vertical" else f"{orient}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+        sty.configure(f"UE.{orient}.TScrollbar", troughcolor="#151515", background="#575757", gripcount=0, gripsize=0, width=px(10),
+                      bordercolor="#151515", lightcolor="#575757", darkcolor="#575757", arrowsize=px(10))
+        sty.map(f"UE.{orient}.TScrollbar", background=[("active", "#808080")])
+    if VIEW_OK:
+        root.down = [tk.PhotoImage(data=autorig_view.transport_icon("down", px(16), c)) for c in ((0xc8,) * 3, (0x5a,) * 3)]
+        sty.element_create("UE.down", "image", root.down[0], ("disabled", root.down[1]), padding=0)
+        sty.layout("TCombobox", [("Combobox.field", {"sticky": "nswe", "children": [("UE.down", {"side": "right", "sticky": ""}),
+            ("Combobox.padding", {"expand": "1", "sticky": "nswe", "children": [("Combobox.textarea", {"sticky": "nswe"})]})]})])
+    soft_frames(sty, px, C["input"], C["border"], C["accent"], "#1b1b1b", "#2c2c2c", C["panel"])
+    sty.layout("TSpinbox", [("Soft.field", {"sticky": "nswe", "children": [("null", {"side": "right", "sticky": "", "children": [
+        ("Spinbox.uparrow", {"side": "top", "sticky": "e"}), ("Spinbox.downarrow", {"side": "bottom", "sticky": "e"})]}),
+        ("Spinbox.padding", {"sticky": "nswe", "children": [("Spinbox.textarea", {"sticky": "nswe"})]})]})])
+    sty.configure("TSpinbox", foreground=C["text"], insertcolor=C["text"], selectbackground=C["accent"], selectforeground="#ffffff",
+                  arrowcolor="#c8c8c8", background=C["input"], bordercolor=C["input"], lightcolor=C["input"], darkcolor=C["input"],
+                  arrowsize=px(7), padding=(px(6), px(4), px(2), px(4)))
+    sty.map("TSpinbox", background=[("active", C["btn"])])
+    sty.configure("TEntry", foreground=C["text"], insertcolor=C["text"], selectbackground=C["accent"], selectforeground="#ffffff",
+                  padding=(px(6), px(4), px(6), px(4)))
+    sty.map("TEntry", foreground=[("disabled", "#5a5a5a")])
+    sty.configure("TCombobox", fieldbackground=C["input"], foreground=C["text"], arrowcolor=C["dim"],
+                  bordercolor=C["border"], lightcolor=C["input"], darkcolor=C["input"], selectbackground=C["input"],
+                  selectforeground=C["text"], padding=(px(6), px(3)), arrowsize=px(12))
+    sty.map("TCombobox", fieldbackground=[("readonly", C["input"])],
+            selectbackground=[("readonly", C["input"])], selectforeground=[("readonly", C["text"])],
+            foreground=[("readonly", C["text"])], bordercolor=[("focus", C["accent"])])
+    for key, value in (("background", C["panel"]), ("foreground", C["text"]), ("selectBackground", C["accent"]),
+                       ("selectForeground", "#ffffff"), ("borderWidth", 0), ("font", F)):
+        root.option_add("*TCombobox*Listbox." + key, value)
 
     # ---------------- state variables (compatible with the settings file)
     saved_blender = st.get("blender")
@@ -161,12 +232,12 @@ def gui(autorun=False):
     v_inplace = tk.BooleanVar(value=bool(st.get("in_place", False)))
     recent = [f for f in (st.get("recent") or []) if isinstance(f, str)][:12]
     v_status = tk.StringVar(value="Ready")
-    v_search = tk.StringVar()
 
     q = queue.Queue()
     procs = []
     state = {"busy": False, "src": None, "cache": None, "score": None, "last_out": None,
              "vp_job": None, "anim": None, "model": None, "result": None, "view_tok": 0, "runs": 0,
+             "saved_run": None,  # the run whose result was saved
              "shown_input": None, "anim_win": None, "base": None, "turn": None,
              "joints": None}  # joints json of 'Detect Joints' (before rigging)
 
@@ -201,22 +272,159 @@ def gui(autorun=False):
             pass
 
     # ---------------- shared widgets
-    BTN_PAL = {"primary": (C["accent"], C["accent_h"], "#ffffff"),
-               "normal": (C["btn"], C["btn_h"], C["text"]),
-               "small": (C["btn"], C["btn_h"], C["text"]),
-               "ghost": (C["panel2"], C["btn"], C["text"])}
+    # fill, hover, text, outline, and fill / text / outline when disabled
+    BTN_PAL = {"primary": (C["accent"], C["accent_h"], "#ffffff", "#005bb8", "#26384d", "#7c8794", "#1f2d3d"),
+               "normal": (C["btn"], C["btn_h"], "#e0e0e0", "#1a1a1a", "#2c2c2c", "#5a5a5a", "#1a1a1a"),
+               "ghost": (C["panel2"], "#3a3a3a", "#d8d8d8", None, C["panel2"], "#5a5a5a", None)}
+    BTN_PAL["small"] = BTN_PAL["head"] = BTN_PAL["normal"]
+    C["bar"] = "#1c1c1c"  # the top bar: plain buttons, and the main actions in blue
+    BTN_PAL["bar"] = (C["bar"], "#4a4a4a", "#d8d8d8", None, C["bar"], "#5a5a5a", None)
+    BTN_PAL["main"] = BTN_PAL["primary"]
+    btn_fonts = {f: tkfont.Font(root=root, font=f) for f in (F, FS, FB, ("Segoe UI", 10), ("Segoe UI Semibold", 10))}
+    btn_images = {}
+
+    def rounded(w, h, fill, line, outside, radius=3):
+        """A w x h picture of a rounded button; the corners are blended into the colour outside it."""
+        key = (w, h, fill, line, outside, radius)
+        if key in btn_images:
+            return btn_images[key]
+        if len(btn_images) > 400:  # pictures still shown are kept by their buttons
+            btn_images.clear()
+        r, edge = px(radius), 1
+        rgb = [tuple(int(c[i:i + 2], 16) for i in (1, 3, 5)) for c in (outside, line or fill, fill)]
+        img = tk.PhotoImage(width=w, height=h)
+        img.put(line or fill, to=(0, 0, w, h))
+        img.put(fill, to=(edge, edge, w - edge, h - edge))
+        for y in range(r):
+            for x in range(r):
+                d = ((r - x - .5) ** 2 + (r - y - .5) ** 2) ** .5
+                a = min(max(r - d + .5, 0.0), 1.0)         # inside the button
+                b = min(max(r - edge - d + .5, 0.0), 1.0)  # inside its outline
+                c = "#%02x%02x%02x" % tuple(int(o + (e + (f - e) * b - o) * a + .5) for o, e, f in zip(*rgb))
+                for cx, cy in ((x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)):
+                    img.put(c, to=(cx, cy, cx + 1, cy + 1))
+        btn_images[key] = img
+        return img
+
+    class RoundButton(tk.Label):
+        """A label on a rounded picture. Its own bg is the colour around the button."""
+        radius = 3
+
+        def __init__(self, parent, text, pad, font):
+            self.pad, self.look, self.font = pad, (C["btn"], None), btn_fonts[font]
+            super().__init__(parent, text=text, bg=parent.cget("bg"), font=font, bd=0, padx=0, pady=0,
+                             highlightthickness=0, compound="center", cursor="hand2")
+            self.bind("<Configure>", self.fill)
+
+        def fill(self, e):
+            """Fills the room it gets, but keeps asking for what its text needs when there is too little for a moment."""
+            w, h = self.need()
+            self.draw(max(w, e.width), max(h, e.height))
+
+        def need(self):
+            return (self.font.measure(self.cget("text")) + 2 * self.pad[0], self.font.metrics("linespace") + 2 * self.pad[1])
+
+        def draw(self, w=None, h=None):
+            w, h = w or self.need()[0], h or self.need()[1]
+            img = rounded(max(w, px(10)), max(h, px(10)), *self.look, self.cget("bg"), self.radius)
+            if img is not getattr(self, "img", None):
+                self.img = img
+                super().configure(image=img)
+
+        def configure(self, cnf=None, **kw):
+            kw = {**(cnf or {}), **kw} if not isinstance(cnf, str) else kw
+            if isinstance(cnf, str) or not kw:
+                return super().configure(cnf)
+            super().configure(**kw)
+            if "text" in kw:
+                self.draw()
+            elif "bg" in kw:
+                self.draw(self.img.width(), self.img.height())
+        config = configure
+
+        def paint(self, fill, fg, line, cursor):
+            super().configure(fg=fg, cursor=cursor)
+            self.look = (fill, line)
+            img = getattr(self, "img", None)
+            self.draw(*((img.width(), img.height()) if img else ()))
+
+    class IconButton(RoundButton):
+        """A button with one of the shared icons (bar_icons.py) in front of its text."""
+
+        def __init__(self, parent, kind, text, pad, font):
+            self.kind, self.size, space = kind, px(18), btn_fonts[font].measure(" ")
+            self.spaces = -(-(self.size + px(6)) // space)  # the text is centred on the picture: spaces keep the room for the icon
+            self.room = self.spaces * space
+            super().__init__(parent, " " * self.spaces + text + " ", pad, font)
+
+        def draw(self, w=None, h=None):
+            w, h = max(w or self.need()[0], px(10)), max(h or self.need()[1], px(10))
+            base, colour = rounded(w, h, *self.look, self.cget("bg"), self.radius), str(self.cget("fg"))
+            key = (str(base), self.kind, colour, self.cget("text"))
+            if key not in btn_images:
+                icon = tk.PhotoImage(data=base64.b64encode(bar_icons.png(self.kind, self.size, colour)))
+                img = btn_images[key] = tk.PhotoImage(width=w, height=h)
+                img.tk.call(img, "copy", base)
+                img.tk.call(img, "copy", icon, "-to", (w - self.font.measure(self.cget("text"))) // 2 + self.room - px(6) - self.size,
+                            (h - self.size) // 2, "-compositingrule", "overlay")
+            if btn_images[key] is not getattr(self, "img", None):
+                self.img = btn_images[key]
+                tk.Label.configure(self, image=self.img)
+
+    class Chip(RoundButton):
+        """A small button of the viewport and its tools. bg is the colour of the button itself; image is drawn on it."""
+        radius = 2
+
+        def __init__(self, parent, text="", font=F, padx=0, pady=0, bg="#2c2c2c", fg="#cfcfcf", cursor="hand2", image=None):
+            self.icon = image
+            super().__init__(parent, text, (padx, pady), font)
+            self.configure(bg=bg, fg=fg, cursor=cursor)
+
+        def need(self):
+            return (self.icon.width() + 2 * self.pad[0], self.icon.height() + 2 * self.pad[1]) if self.icon else super().need()
+
+        def draw(self, w=None, h=None):
+            if not self.icon:
+                return super().draw(w, h)
+            w, h = w or self.need()[0], h or self.need()[1]
+            base = rounded(w, h, *self.look, self.cget("bg"), self.radius)
+            key = (str(base), str(self.icon))
+            if key not in btn_images:
+                img = btn_images[key] = tk.PhotoImage(width=w, height=h)
+                img.tk.call(img, "copy", base)
+                img.tk.call(img, "copy", self.icon, "-to", (w - self.icon.width()) // 2, (h - self.icon.height()) // 2,
+                            "-compositingrule", "overlay")
+            self.img = btn_images[key]
+            tk.Label.configure(self, image=self.img)
+
+        def configure(self, cnf=None, **kw):
+            if cnf is not None or not kw:
+                return super().configure(cnf, **kw)
+            bg, icon = kw.pop("bg", None), kw.pop("image", None)
+            if bg:
+                self.look = (bg, "#005bb8" if bg in (C["accent"], C["accent_h"]) else "#1a1a1a")
+            if icon:
+                self.icon = icon
+            if kw:
+                super().configure(**kw)
+            if bg or icon:
+                img = getattr(self, "img", None)
+                self.draw(*((img.width(), img.height()) if img else ()))
+        config = configure
 
     def button(parent, text, cmd, kind="normal"):
         pal = list(BTN_PAL[kind])
-        pad = (px(8), px(2)) if kind == "small" else (px(14), px(5))
-        b = tk.Label(parent, text=text, bg=pal[0], fg=pal[2], font=FB, padx=pad[0], pady=pad[1], cursor="hand2")
+        pad = {"small": (px(8), px(3)), "head": (px(9), 0), "bar": (px(10), px(4)), "main": (px(12), px(4))}.get(kind, (px(13), px(6)))
+        font = {"bar": ("Segoe UI", 10), "main": ("Segoe UI Semibold", 10)}.get(kind, FB if kind == "primary" else F)
+        icon, _, rest = text.partition("  ")
+        b = IconButton(parent, icon, rest, pad, font) if icon in bar_icons.SHAPES else RoundButton(parent, text, pad, font)
         b.enabled = True
 
         def paint(hover=False):
             if b.enabled:
-                b.configure(bg=pal[1] if hover else pal[0], fg=pal[2], cursor="hand2")
+                b.paint(pal[1] if hover else pal[0], pal[2], pal[3], "hand2")
             else:
-                b.configure(bg="#2a2a2a" if kind != "ghost" else pal[0], fg="#555555", cursor="arrow")
+                b.paint(pal[4], pal[5], pal[6], "arrow")
 
         def release(e):
             if b.enabled and 0 <= e.x < b.winfo_width() and 0 <= e.y < b.winfo_height():
@@ -225,6 +433,7 @@ def gui(autorun=False):
         def set_enabled(v):
             b.enabled = v
             paint()
+
         def set_kind(k):  # e.g. a step already done turns from blue to grey
             pal[:] = BTN_PAL[k]
             paint()
@@ -233,12 +442,11 @@ def gui(autorun=False):
         b.bind("<ButtonRelease-1>", release)
         b.set_enabled = set_enabled
         b.set_kind = set_kind
+        paint()
         return b
 
     def entry(parent, var):
-        return tk.Entry(parent, textvariable=var, bg=C["input"], fg=C["text"], insertbackground=C["text"],
-                        relief="flat", bd=0, font=F, highlightthickness=1, highlightbackground=C["border"],
-                        highlightcolor=C["accent"], selectbackground=C["accent"], selectforeground="#ffffff")
+        return ttk.Entry(parent, textvariable=var, font=F)
 
     def checkbox(parent, var, bg):
         s = px(15)
@@ -247,8 +455,8 @@ def gui(autorun=False):
         def draw(*_):
             cv.delete("all")
             on = bool(var.get())
-            cv.create_rectangle(0, 0, s - 1, s - 1, fill=C["accent"] if on else C["input"],
-                                outline=C["accent"] if on else "#4d4d4d")
+            cv.img = rounded(s, s, C["accent"] if on else C["input"], C["accent"] if on else "#4f4f4f", bg, 3)
+            cv.create_image(0, 0, image=cv.img, anchor="nw")
             if on:
                 cv.create_line(s * .24, s * .52, s * .43, s * .71, s * .77, s * .30, fill="#ffffff",
                                width=max(2, px(2)), capstyle="round", joinstyle="round")
@@ -258,13 +466,16 @@ def gui(autorun=False):
         return cv
 
     def segmented(parent, var, options):
-        f = tk.Frame(parent, bg=C["border"])
+        bg = parent.cget("bg")
+        f = tk.Frame(parent, bg=bg)
         for i, (val, txt) in enumerate(options):
-            tk.Radiobutton(f, text=txt, variable=var, value=val, indicatoron=0, bg=C["input"], fg=C["text"],
-                           selectcolor=C["accent"], activebackground=C["btn_h"], activeforeground="#ffffff",
-                           relief="flat", offrelief="flat", bd=0, font=F, padx=px(12), pady=px(3),
-                           highlightthickness=0, cursor="hand2").pack(side="left", padx=(0 if i == 0 else 1, 0),
-                                                                     pady=1)
+            w, h = btn_fonts[F].measure(txt) + 2 * px(12), btn_fonts[F].metrics("linespace") + 2 * px(3)
+            b = tk.Radiobutton(f, text=txt, variable=var, value=val, indicatoron=0, bg=bg, fg=C["text"], selectcolor=bg,
+                               activebackground=bg, activeforeground="#ffffff", relief="flat", offrelief="flat", bd=0,
+                               font=F, padx=0, pady=0, highlightthickness=0, cursor="hand2", compound="center")
+            b.imgs = [rounded(w, h, "#2c2c2c", "#1a1a1a", bg, 2), rounded(w, h, C["accent"], "#005bb8", bg, 2)]
+            b.configure(image=b.imgs[0], selectimage=b.imgs[1])
+            b.pack(side="left", padx=(0 if i == 0 else px(4), 0), pady=1)
         return f
 
     def slider(parent, var, lo, hi, step, bg):
@@ -281,10 +492,10 @@ def gui(autorun=False):
             t = (min(max(val, lo), hi) - lo) / (hi - lo)
             x0, x1, y = px(7), w - px(7), h / 2
             xk = x0 + t * (x1 - x0)
-            cv.create_line(x0, y, x1, y, fill="#3a3a3a", width=px(4), capstyle="round")
-            cv.create_line(x0, y, xk, y, fill=C["accent"], width=px(4), capstyle="round")
-            r = px(6)
-            cv.create_oval(xk - r, y - r, xk + r, y + r, fill="#d6d6d6", outline="")
+            cv.create_line(x0, y, x1, y, fill="#101010", width=px(4), capstyle="round")
+            cv.create_line(x0, y, xk, y, fill="#4a4a4a", width=px(4), capstyle="round")
+            r = px(5)
+            cv.create_oval(xk - r, y - r, xk + r, y + r, fill="#e6e6e6", outline="")
 
         def setx(e):
             x0, x1 = px(7), cv.winfo_width() - px(7)
@@ -322,93 +533,62 @@ def gui(autorun=False):
         w.bind("<Leave>", leave, add="+")
         w.bind("<ButtonPress>", leave, add="+")
 
-    def panel(parent, title, glyph):
-        """panel with a docking tab"""
-        f = tk.Frame(parent, bg=C["panel2"])
-        bar = tk.Frame(f, bg=C["bg"], height=px(30))
-        bar.pack(fill="x")
-        bar.pack_propagate(False)
-        tab = tk.Frame(bar, bg=C["panel2"])
-        tab.pack(side="left", fill="y", pady=(px(4), 0))
-        tk.Frame(tab, bg=C["accent"], height=px(2)).pack(fill="x")
-        tk.Label(tab, text=f"{glyph}  {title}", bg=C["panel2"], fg=C["bright"], font=FB,
-                 padx=px(14)).pack(fill="both", expand=True)
-        body = tk.Frame(f, bg=C["panel2"])
-        body.pack(fill="both", expand=True)
-        return f, body, bar
-
-    # ---------------- top: tab row + toolbar
-    top = tk.Frame(root, bg=C["bg"], height=px(40))
+    # ---------------- top bar: icon, name, tagline and the main actions, as in the other programs
+    top = tk.Frame(root, bg=C["bar"], height=px(42))
     top.pack(fill="x")
     top.pack_propagate(False)
-    logo = tk.Canvas(top, width=px(22), height=px(22), bg=C["bg"], highlightthickness=0)
-    logo.pack(side="left", padx=(px(12), px(8)))
-    m = px(11)
-    logo.create_polygon(m, 1, 2 * m - 1, m, m, 2 * m - 1, 1, m, fill=C["accent"], outline="")
-    logo.create_polygon(m, px(7), 2 * m - px(7), m, m, 2 * m - px(7), px(7), m, fill=C["bg"], outline="")
-    tk.Label(top, text="Rigsmith AutoRig", bg=C["bg"], fg=C["bright"], font=FT).pack(side="left")
-    tk.Label(top, text="   Auto bones · Rigging · Skinning", bg=C["bg"], fg=C["dim"], font=F).pack(side="left")
-    eng_txt = tk.Label(top, text="", bg=C["bg"], fg=C["text"], font=F)
+    tk.Frame(root, bg="#151515", height=int(43 * S + 0.5) - px(42)).pack(fill="x")
+    head = tk.Frame(top, bg=C["bar"], width=px(342), height=px(42) - 2)  # as wide in every program
+    head.pack(side="left", anchor="n")
+    head.pack_propagate(False)
+    logo = tk.Canvas(head, width=px(26), height=px(26), bg=C["bar"], highlightthickness=0)
+    logo.pack(side="left", padx=(px(10), px(8)))
+    try:  # autorig_logo.png holds the logo at these sizes, left to right: take the one that fits
+        sizes = (22, 28, 33, 39, 44, 55, 66)
+        size = max([n for n in sizes if n <= px(26)] or sizes[:1])
+        x = sum(n for n in sizes if n < size)
+        strip = tk.PhotoImage(file=os.path.join(HERE, "autorig_logo.png"))
+        logo.image = tk.PhotoImage(width=size, height=size)
+        logo.tk.call(logo.image, "copy", strip, "-from", x, 0, x + size, size)
+        logo.create_image(px(13), px(13), image=logo.image)
+    except tk.TclError:
+        pass
+    tk.Label(head, text="Rigsmith AutoRig", bg=C["bar"], fg="#f0f0f0", font=FT, bd=0, padx=0).pack(side="left")
+    tk.Label(head, text="Auto bones · Rigging · Skinning", bg=C["bar"], fg=C["dim"], font=("Segoe UI", 7), bd=0, padx=0).pack(
+        side="left", padx=(px(8), 0))
+    eng_txt = tk.Label(top, text="", bg=C["bar"], fg=C["text"], font=F)
     eng_txt.pack(side="right", padx=(0, px(14)))
-    eng_dot = tk.Label(top, text="●", bg=C["bg"], font=FS)
+    eng_dot = tk.Label(top, text="●", bg=C["bar"], font=FS)
     eng_dot.pack(side="right", padx=(0, px(4)))
 
-    tb = tk.Frame(root, bg=C["panel2"])
-    tb.pack(fill="x", padx=px(2))
-    b_new = button(tb, "🗋  New", lambda: new_project(), "ghost")
-    b_new.pack(side="left", padx=(px(8), px(2)), pady=px(7))
-    tooltip(b_new, "Clears the model, output folder, viewport and result to start over.  (Ctrl+N)")
-    tk.Frame(tb, bg=C["border"], width=1).pack(side="left", fill="y", padx=px(8), pady=px(10))
-    b_det = button(tb, "◎  Detect Joints", lambda: detect_joints(), "primary")
-    b_det.pack(side="left", padx=(px(2), px(4)), pady=px(7))
-    tooltip(b_det, "Step 1: finds the joints of the loaded character and shows them for editing.  (F4)")
-    tk.Label(tb, text="→", bg=C["panel2"], fg=C["dim"], font=FB).pack(side="left")
-    b_run = button(tb, "▶   Auto Rig", lambda: start_rig(), "primary")
-    b_run.pack(side="left", padx=(px(4), px(4)), pady=px(7))
-    tooltip(b_run, "Step 2: builds the bones at the joints shown and rigs / skins the character.  (F5)")
-    tk.Frame(tb, bg=C["border"], width=1).pack(side="left", fill="y", padx=px(8), pady=px(10))
-    b_sample = button(tb, "＋  Sample Character", lambda: make_sample(), "ghost")
-    b_sample.pack(side="left", padx=px(2))
-    tooltip(b_sample, "Creates a test human / chibi character and sets it as the input.")
-    b_batch = button(tb, "☰  Batch", lambda: open_batch(), "ghost")
-    b_batch.pack(side="left", padx=px(2))
-    tooltip(b_batch, "Rigs many models one after another with the current settings, without editing joints.")
-    b_open = button(tb, "▤  Output Folder", lambda: open_out(), "ghost")
-    b_open.pack(side="left", padx=px(2))
-    b_stop = button(tb, "■  Stop", lambda: stop(), "ghost")
-    b_stop.pack(side="left", padx=px(2))
-    tk.Frame(tb, bg=C["border"], width=1).pack(side="left", fill="y", padx=px(8), pady=px(10))
-    b_unrig = button(tb, "↶  Back to Unrigged", lambda: unrig(), "ghost")
-    b_unrig.pack(side="left", padx=px(2))
-    tooltip(b_unrig, "Discards the rig result and shows the model as it was before rigging.")
-    b_save = button(tb, "⭳  Save Result", lambda: save_result(), "normal")
-    b_save.pack(side="left", padx=px(2))
-    tooltip(b_save, "Saves the rig you checked in the viewport (FBX / GLB / BLEND) to the output folder.  (Ctrl+S)")
-    b_img = button(tb, "▧  Preview Image", lambda: open_preview_image(), "ghost")
-    b_img.pack(side="left", padx=px(2))
-    tooltip(b_img, "Shows the rendered rest pose and test pose in a new window.")
-    b_anim = button(tb, "▶  Test Animation", lambda: open_anim_window(), "ghost")
-    b_anim.pack(side="left", padx=px(2))
-    tooltip(b_anim, "Plays a test motion that bends and straightens the limbs in a new 3D window.")
-
-    # ---------------- bottom status bar
-    sbar = tk.Frame(root, bg=C["panel2"], height=px(26))
-    sbar.pack(side="bottom", fill="x", padx=px(2), pady=(0, px(2)))
-    sbar.pack_propagate(False)
-    st_dot = tk.Label(sbar, text="●", bg=C["panel2"], fg=C["dim"], font=FS)
-    st_dot.pack(side="left", padx=(px(10), px(6)))
-    st_lbl = tk.Label(sbar, textvariable=v_status, bg=C["panel2"], fg=C["text"], font=F)
-    st_lbl.pack(side="left")
-    pct = tk.Label(sbar, text="", bg=C["panel2"], fg=C["dim"], font=FS, width=5, anchor="e")
-    pct.pack(side="right", padx=(px(4), px(10)))
-    prog = tk.Canvas(sbar, width=px(240), height=px(6), bg=C["panel2"], highlightthickness=0)
-    prog.pack(side="right")
-    el_lbl = tk.Label(sbar, text="", bg=C["panel2"], fg=C["dim"], font=FS)
-    el_lbl.pack(side="right", padx=(0, px(12)))
+    def command(text, tip, cmd, kind="bar"):
+        b = button(top, text, cmd, kind)
+        b.pack(side="left", padx=(0, px(4)))
+        tooltip(b, tip)
+        return b
+    b_model = command("open  Open Model", "Choose a character model. You can also drop one on the window.", lambda: browse_input())
+    b_det = command("joints  Detect Joints", "Step 1: finds the joints of the loaded character and shows them for editing.  (F4)",
+                    lambda: detect_joints(), "main")
+    b_run = command("play  Auto Rig", "Step 2: builds the bones at the joints shown and rigs / skins the character.  (F5)",
+                    lambda: start_rig(), "main")
+    b_stop = command("stop  Stop", "Stops the running job.", lambda: stop())
+    b_keep = command("confirm  Confirm", "Keeps the rigged character in Actorsmith Studio: it shows under My Characters on the left, ready for "
+                     "the next step. No file has to be saved.", lambda: confirm_result())
+    if not studio_link.active():
+        b_keep.pack_forget()
+    b_save = command("export  Save Result", "Saves the rig you checked in the viewport (FBX / GLB / BLEND) to the output folder.  (Ctrl+S)",
+                     lambda: save_result())
+    b_open = command("folder  Output Folder", "Opens the folder the results are saved to.", lambda: open_out())
+    tk.Frame(top, bg=C["border"], width=1).pack(side="left", fill="y", padx=(px(2), px(6)), pady=px(11))
+    b_reset = command("reset  Reset…", "Start again: the options back to their defaults, the model and its rig cleared (Ctrl+N), or everything. Nothing on disk is deleted.", lambda: show_reset_menu())
+    b_sample = command("add  Sample", "Creates a test human / chibi character and sets it as the input.", lambda: make_sample())
+    b_batch = command("list  Batch", "Rigs many models one after another with the current settings, without editing joints.",
+                      lambda: open_batch())
 
     def set_progress(frac, color=None):
+        state["progress"] = (frac, color)
         prog.delete("all")
-        w, h = px(240), px(6)
+        w, h = prog.winfo_width(), px(8)
         prog.create_rectangle(0, 0, w, h, fill=C["input"], outline="")
         if frac > 0:
             prog.create_rectangle(0, 0, int(w * min(frac, 1.0)), h, fill=color or C["accent"], outline="")
@@ -416,40 +596,85 @@ def gui(autorun=False):
 
     def set_status(text, kind="idle"):
         v_status.set(text)
-        col = {"idle": C["dim"], "busy": C["stage"], "ok": C["ok"], "err": C["err"], "warn": C["warn"]}[kind]
-        st_dot.configure(fg=col)
-        st_lbl.configure(fg=C["text"] if kind in ("idle", "busy") else col)
+        st_lbl.configure(fg={"idle": C["dim"], "busy": C["stage"], "ok": C["ok"], "err": C["err"], "warn": C["warn"]}[kind])
 
     # ---------------- body: details | viewport / output log
     pw = tk.PanedWindow(root, orient="horizontal", bg=C["bg"], sashwidth=px(4), bd=0, sashrelief="flat",
                         opaqueresize=True)
-    pw.pack(fill="both", expand=True, padx=px(2), pady=(px(2), px(2)))
-    det, det_body, _ = panel(pw, "Details", "☰")
+    pw.pack(fill="both", expand=True)
+    det = tk.Frame(pw, bg=C["panel2"])
+    det_body = tk.Frame(det, bg=C["panel2"])
+    det_body.pack(fill="both", expand=True)
     rpw = tk.PanedWindow(pw, orient="vertical", bg=C["bg"], sashwidth=px(4), bd=0, sashrelief="flat",
                          opaqueresize=True)
-    pw.add(det, minsize=px(390), width=px(480), stretch="never")
+    pw.add(det, minsize=px(400), width=px(500), stretch="never")  # as wide in every program
     pw.add(rpw, minsize=px(400), stretch="always")
-    vp, vp_body, vp_bar = panel(rpw, "Viewport", "▣")
-    lg, lg_body, lg_bar = panel(rpw, "Output Log", "≡")
+    vp = tk.Frame(rpw, bg=C["panel2"])
+    vp_head = tk.Frame(vp, bg=C["bar"])  # the viewport header, as in the other programs; filled below
+    vp_head.pack(fill="x")
+    tk.Frame(vp, bg="#151515", height=px(1)).pack(fill="x")
+    vp_body = tk.Frame(vp, bg=C["panel2"])
+    vp_body.pack(fill="both", expand=True)
+    vp_bar = tk.Frame(vp_body, bg=C["panel2"])
+    vp_bar.pack(fill="x", padx=px(4))
+    vp_row = tk.Frame(vp_bar, bg=C["panel2"])
+    vp_row.pack(side="top", fill="x")
+    vp_turn = tk.Frame(vp_row, bg=C["panel2"])
+    vp_turn.pack(side="left")
+    vp_acts = tk.Frame(vp_bar, bg=C["panel2"])
+    # what can be done with the result shown in the viewport
+    b_unrig = button(vp_acts, "↶  Back to Unrigged", lambda: unrig(), "small")
+    tooltip(b_unrig, "Discards the rig result and shows the model as it was before rigging.")
+    b_img = button(vp_acts, "▧  Preview Image", lambda: open_preview_image(), "small")
+    tooltip(b_img, "Shows the rendered rest pose and test pose in a new window.")
+    b_anim = button(vp_acts, "▶  Test Animation", lambda: open_anim_window(), "small")
+    tooltip(b_anim, "Plays a test motion that bends and straightens the limbs in a new 3D window.")
+    for i, b in enumerate((b_unrig, b_img, b_anim)):
+        b.pack(side="left", padx=(px(12) if i == 0 else 0, px(4)), pady=px(4))
     rpw.add(vp, minsize=px(220), stretch="always")
-    rpw.add(lg, minsize=px(110), height=px(230), stretch="never")
+    # the log: under the details, as in Vivo VideoMocap, Lissom Motion Refine and One Click Retarget
+    lg = tk.Frame(det, bg="#1a1a1a")
+    lg.pack(side="bottom", fill="x", before=det_body)
+    lg_bar = tk.Frame(lg, bg=C["header"], height=px(28) - 2, cursor="hand2")
+    lg_bar.pack(fill="x")
+    tk.Frame(lg, bg="#151515", height=1).pack(fill="x", pady=(0, 1))
+    lg_bar.pack_propagate(False)
+    lg_arrow = tk.Label(lg_bar, text="▼", bg=C["header"], fg=C["text"], font=("Segoe UI", 6), width=2)
+    lg_arrow.pack(side="left", padx=(px(6) + 1, 0), pady=(0, 1))
+    lg_name = tk.Label(lg_bar, text="Log", bg=C["header"], fg=C["bright"], font=FB, bd=0, padx=0)
+    lg_name.pack(side="left", padx=(int(2.6 * S), 0))
+    lg_body = tk.Frame(lg, bg="#1a1a1a", height=px(172))  # with its header 200, as in every program
+    lg_body.pack_propagate(False)
+    lg_body.pack(fill="x")
 
-    # ----- details: search box
-    srow = tk.Frame(det_body, bg=C["panel2"])
-    srow.pack(fill="x", padx=px(8), pady=(px(8), px(6)))
-    s_ent = entry(srow, v_search)
-    s_ent.pack(fill="x", ipady=px(3))
-    s_ph = tk.Label(srow, text="⌕  Search", bg=C["input"], fg=C["dim"], font=F, cursor="xterm")
+    def fold_log(e):
+        shown = bool(lg_body.winfo_manager())
+        lg_body.pack_forget() if shown else lg_body.pack(fill="x")
+        lg_arrow.configure(text="▶" if shown else "▼")
+    for w in (lg_bar, lg_arrow, lg_name):
+        w.bind("<Button-1>", fold_log)
 
-    def upd_ph(*_):
-        if v_search.get() or root.focus_get() is s_ent:
-            s_ph.place_forget()
-        else:
-            s_ph.place(in_=s_ent, x=px(7), rely=0.5, anchor="w")
-    s_ent.bind("<FocusIn>", upd_ph)
-    s_ent.bind("<FocusOut>", upd_ph)
-    s_ent.bind("<Escape>", lambda e: (v_search.set(""), root.focus_set()))
-    s_ph.bind("<Button-1>", lambda e: s_ent.focus_set())
+    # what the program is doing: above the log, the same in every program
+    run = tk.Frame(det, bg=C["bg"])
+    run.pack(side="bottom", fill="x", before=det_body)
+    run_box = tk.Frame(run, bg=C["panel2"], height=px(90))
+    run_box.pack(fill="x", pady=px(4))
+    run_box.pack_propagate(False)
+    run_head = tk.Frame(run_box, bg=C["header"], height=px(28) - 2)
+    run_head.pack(fill="x")
+    run_head.pack_propagate(False)
+    tk.Frame(run_box, bg="#151515", height=1).pack(fill="x")
+    tk.Label(run_head, text="Progress", bg=C["header"], fg=C["bright"], font=FB, padx=0, bd=0).pack(side="left", padx=px(12), pady=(2, 0))
+    pct = tk.Label(run_head, text="", bg=C["header"], fg=C["dim"], font=F, padx=0)
+    pct.pack(side="right", padx=px(12))
+    el_lbl = tk.Label(run_head, text="", bg=C["header"], fg=C["dim"], font=F, padx=0)
+    el_lbl.pack(side="right")
+    prog = tk.Canvas(run_box, height=px(8), bg=C["input"], highlightthickness=0)
+    prog.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(10)))
+    prog.bind("<Configure>", lambda e: set_progress(*state.get("progress", (0,))))
+    st_lbl = tk.Label(run_box, textvariable=v_status, bg=C["panel2"], fg=C["dim"], font=F, anchor="w", justify="left", padx=0, pady=0, bd=0)
+    st_lbl.pack(fill="both", expand=True, padx=px(12))
+    st_lbl.bind("<Configure>", lambda e: st_lbl.configure(wraplength=e.width))
 
     # ----- details: scroll area
     swrap = tk.Frame(det_body, bg=C["bg"])
@@ -505,22 +730,24 @@ def gui(autorun=False):
             recolor(ch, old, new)
 
     def category(title):
-        c = {"open": True, "rows": []}
-        c["frame"] = fr = tk.Frame(inner, bg=C["panel2"])
-        h = tk.Frame(fr, bg=C["header"], height=px(30))
-        h.pack(fill="x", pady=(0, 1))
+        c = {"open": True}
+        fr = tk.Frame(inner, bg=C["panel"])
+        fr.pack(fill="x")
+        h = tk.Frame(fr, bg=C["header"], height=px(28) - 2)
+        h.pack(fill="x")
+        tk.Frame(fr, bg="#151515", height=1).pack(fill="x", pady=(0, 1))
         h.pack_propagate(False)
-        arrow = tk.Label(h, text="▼", bg=C["header"], fg=C["text"], font=FS, width=2)
-        arrow.pack(side="left", padx=(px(6), 0))
-        tl = tk.Label(h, text=title, bg=C["header"], fg=C["bright"], font=FB)
-        tl.pack(side="left", padx=(px(2), 0))
-        c["body"] = tk.Frame(fr, bg=C["bg"])
+        arrow = tk.Label(h, text="▼", bg=C["header"], fg=C["text"], font=("Segoe UI", 6), width=2)
+        arrow.pack(side="left", padx=(px(6) + 1, 0), pady=(0, 1))
+        tl = tk.Label(h, text=title, bg=C["header"], fg=C["bright"], font=FB, bd=0, padx=0)
+        tl.pack(side="left", padx=(int(2.6 * S), 0))
+        c["body"] = tk.Frame(fr, bg=C["row_line"])
         c["body"].pack(fill="x")
 
         def toggle(e=None):
             c["open"] = not c["open"]
             arrow.configure(text="▼" if c["open"] else "▶")
-            apply_filter()
+            show_rows()
 
         def hover(on):
             for w in (h, arrow, tl):
@@ -536,21 +763,19 @@ def gui(autorun=False):
 
     def prop(c, label, tip=None, desc=None):
         r = tk.Frame(c["body"], bg=C["panel"])
-        r.columnconfigure(0, minsize=px(150))
+        r.columnconfigure(0, minsize=px(198))  # the value starts at the same place in every program
         r.columnconfigure(2, weight=1)
-        r.rowconfigure(0, minsize=px(32))
-        lab = tk.Label(r, text=label, bg=C["panel"], fg=C["text"], font=F, anchor="w")
-        lab.grid(row=0, column=0, sticky="w", padx=(px(26), px(8)))
-        tk.Frame(r, bg=C["bg"], width=1).grid(row=0, column=1, sticky="ns")
+        r.rowconfigure(0, minsize=px(28))
+        lab = tk.Label(r, text=label, bg=C["panel"], fg=C["text"], font=F, anchor="w", bd=0, padx=0)
+        lab.grid(row=0, column=0, sticky="w", padx=(px(22), px(6)))
         v = tk.Frame(r, bg=C["panel"])
-        v.grid(row=0, column=2, sticky="ew", padx=(px(10), px(10)), pady=px(4))
+        v.grid(row=0, column=2, sticky="ew", padx=(0, px(10)), pady=px(2))
         if tip:
             tooltip(lab, tip)
         if desc:  # a short explanation in small text under the setting
-            tk.Frame(r, bg=C["bg"], width=1).grid(row=1, column=1, sticky="ns")
-            d = tk.Label(r, text=desc, bg=C["panel"], fg=C["dim"], font=FS, anchor="w", justify="left")
-            d.grid(row=1, column=2, sticky="ew", padx=(px(10), px(10)), pady=(0, px(6)))
-            r.bind("<Configure>", lambda e, d=d: d.configure(wraplength=max(e.width - px(180), px(120))), add="+")
+            d = tk.Label(r, text=desc, bg=C["panel"], fg=C["dim"], font=FS, anchor="w", justify="left", bd=0, padx=0)
+            d.grid(row=1, column=2, sticky="ew", padx=(0, px(10)), pady=(0, px(6)))
+            r.bind("<Configure>", lambda e, d=d: d.configure(wraplength=max(e.width - px(210), px(120))), add="+")
 
         def enter(e):
             recolor(r, C["panel"], C["row_h"])
@@ -560,32 +785,19 @@ def gui(autorun=False):
                 recolor(r, C["row_h"], C["panel"])
         r.bind("<Enter>", enter)
         r.bind("<Leave>", leave)
-        c["rows"].append({"frame": r, "text": (label + " " + (tip or "")).lower()})
+        r.pack(fill="x", pady=(0, 1))
         return v
 
-    def apply_filter(*_):
-        qtext = v_search.get().strip().lower()
+    def show_rows():
         for c in cats:
-            c["frame"].pack_forget()
-            for r in c["rows"]:
-                r["frame"].pack_forget()
-        for c in cats:
-            vis = [r for r in c["rows"] if not qtext or qtext in r["text"]]
-            if not vis:
-                continue
-            c["frame"].pack(fill="x", pady=(0, 1))
-            if c["open"] or qtext:
+            if c["open"]:
                 c["body"].pack(fill="x")
-                for r in vis:
-                    r["frame"].pack(fill="x", pady=(0, 1))
             else:
                 c["body"].pack_forget()
-        dcv.yview_moveto(0)
-    v_search.trace_add("write", lambda *_: (upd_ph(), apply_filter()))
 
     def file_value(v, var, browse):
         e = entry(v, var)
-        e.pack(side="left", fill="x", expand=True, ipady=px(2))
+        e.pack(side="left", fill="x", expand=True)
         button(v, "…", browse, "small").pack(side="left", padx=(px(4), 0))
 
         def show_end(*_):  # long paths: keep the file name visible
@@ -656,10 +868,7 @@ def gui(autorun=False):
 
     vr = prop(c_rig, "Voxel Resolution", "Higher is more precise but slower. Raise it if the fingers are close together. (64 - 256)",
               "Detail of the 3D grid used to find the joints and weights. Higher = finer but slower; raise it if legs or fingers merge.")
-    tk.Spinbox(vr, from_=64, to=256, increment=16, textvariable=v_res, width=5, bg=C["input"], fg=C["text"],
-               buttonbackground=C["btn"], relief="flat", bd=0, highlightthickness=1,
-               highlightbackground=C["border"], highlightcolor=C["accent"], insertbackground=C["text"], font=F,
-               justify="center", selectbackground=C["accent"]).pack(side="left", ipady=px(2))
+    ttk.Spinbox(vr, from_=64, to=256, increment=16, textvariable=v_res, width=5, font=F, justify="center").pack(side="left")
     slider(vr, v_res, 64, 256, 16, C["panel"]).pack(side="left", fill="x", expand=True, padx=(px(10), 0))
 
     vfb = prop(c_rig, "Finger Bones", "How many fingers get bones (3 bones each). Applied when you press Detect Joints.",
@@ -708,8 +917,6 @@ def gui(autorun=False):
     file_value(prop(c_eng, "Engine Path", "The engine program used in the background.",
               "The program that does the rigging in the background. Found automatically; change it only if needed."),
                v_blender, browse_blender)
-    apply_filter()
-    upd_ph()
 
     def upd_engine(*_):
         b = v_blender.get().strip()
@@ -723,22 +930,20 @@ def gui(autorun=False):
     upd_engine()
 
     # ----- viewport (3D)
-    VIEW_BTNS = [("persp", "Persp"), ("front", "Front"), ("back", "Back"), ("right", "Right"), ("left", "Left"),
-                 ("top", "Top"), ("bottom", "Bottom")]
-    vp_cap = tk.Label(vp_bar, text="", bg=C["bg"], fg=C["dim"], font=FS)
+    vp_cap = tk.Label(vp_row, text="", bg=C["panel2"], fg=C["dim"], font=FS)
     vp_cap.pack(side="right", padx=px(10))
-    vp_score = tk.Label(vp_bar, text="", bg=C["bg"], font=FB)
-    vp_score.pack(side="right", padx=px(6))
+    vp_score = tk.Label(vp_acts, text="", bg=C["panel2"], font=FB)
+    vp_score.pack(side="left", padx=px(8))
 
     def toggle_btn(parent, text, get, set_, tip=None):
-        b = tk.Label(parent, text=text, font=FS, padx=px(8), pady=px(2), cursor="hand2")
+        b = Chip(parent, text=text, font=F, padx=px(9), pady=px(3))
 
         def paint(*_):
             on = get()
             if not b.enabled:
-                b.configure(bg=C["panel2"], fg="#555555", cursor="arrow")
+                b.configure(bg="#242424", fg="#5a5a5a", cursor="arrow")
             else:
-                b.configure(bg=C["accent"] if on else C["btn"], fg="#ffffff" if on else C["text"], cursor="hand2")
+                b.configure(bg=C["accent"] if on else "#2c2c2c", fg="#ffffff" if on else "#cfcfcf", cursor="hand2")
         b.enabled = True
 
         def click(e):
@@ -757,53 +962,80 @@ def gui(autorun=False):
             tooltip(b, tip)
         return b
 
-    def view_toolbar(parent, vw, anim=False):
-        """view presets + display toggles for one Viewport"""
-        bar = tk.Frame(parent, bg=C["panel2"])
-        vbtn = {}
+    def two_rows(bar, first, second, fixed=None):
+        """second stands beside first, or under it when the window is too narrow for both."""
+        state_ = {}
 
-        def pick(name):
-            vw.set_view(name)
-        for name, txt in VIEW_BTNS:
-            b = tk.Label(bar, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2")
-            b.pack(side="left", padx=(0, 1), pady=px(4))
-            b.bind("<Button-1>", lambda e, n=name: pick(n))
-            vbtn[name] = b
+        def fit(e=None):
+            room = bar.winfo_width() - (fixed.winfo_reqwidth() + px(16) if fixed else 0)
+            if room < px(50):  # not on screen yet
+                return
+            wide = first.winfo_reqwidth() + second.winfo_reqwidth() <= room
+            if state_.get("wide") != wide:
+                state_["wide"] = wide
+                second.pack_forget()
+                second.pack(**(dict(in_=first.master, side="left") if wide else dict(in_=bar, side="top", anchor="w", padx=(px(6), 0))))
+
+        bar.bind("<Configure>", fit, add="+")
+        if fixed is not None:  # its text changes, and with it the room that is left
+            fixed.bind("<Configure>", fit, add="+")
+        fit()
+
+    def view_toolbar(bar, vw, views, anim=None):
+        """The viewport header, in the same order as in the other programs: title, what to draw, the split, Reset View.
+        anim: how the animation player turns Follow on and off."""
+        row = tk.Frame(bar, bg=C["bar"], height=px(33))  # with its line 34, as in every program
+        row.pack(side="top", fill="x")
+        row.pack_propagate(False)
+        common, own = tk.Frame(row, bg=C["bar"]), tk.Frame(bar, bg=C["bar"])
+        title = tk.Frame(common, bg=C["bar"])
+        title.pack(side="left", padx=(px(10), px(12)))
+        tk.Label(title, text="3D Viewport", bg=C["bar"], fg="#e6e6e6", font=FB, padx=px(7), bd=0).pack()
+        tk.Frame(title, bg=C["accent"], height=px(2)).pack(fill="x")
         tg = []
-        b = toggle_btn(bar, "🔒 Lock", lambda: vw.lock_view, lambda v: (setattr(vw, "lock_view", v), vw.request()),
-                       "Keeps Front / Back / Right / Left / Top / Bottom views fixed: left drag pans instead of turning "
-                       "the camera, so the view never changes while you edit joints. Persp still orbits.")
-        b.pack(side="left", padx=(px(4), 0), pady=px(4))
-        b.attr = "lock_view"
-        tg.append(b)
-        tk.Frame(bar, bg=C["border"], width=1).pack(side="left", fill="y", padx=px(8), pady=px(6))
-        for txt, attr, tip in (("Bones / Joints", "show_bones", "Shows or hides the bones (orange lines) and joints (blue dots). They show through the mesh."),
-                               ("Weights", "show_weights", "Colours each vertex with the colour of the bone that moves it most. Available after rigging."),
-                               ("Mesh", "show_mesh", "Shows or hides the character mesh."),
-                               ("Wire", "wire", "Shows the mesh as a wireframe.")):
-            b = toggle_btn(bar, txt, lambda a=attr: getattr(vw, a),
-                           lambda v, a=attr: (setattr(vw, a, v), vw.request()), tip)
-            b.pack(side="left", padx=(0, 1), pady=px(4))
+
+        def add(txt, attr, tip, set_=None, gap=0, to=common):
+            b = toggle_btn(to, txt, lambda: getattr(vw, attr), set_ or (lambda v: (setattr(vw, attr, v), vw.request())), tip)
+            b.pack(side="left", padx=(px(gap), px(4)), pady=px(5))
             b.attr = attr
             tg.append(b)
+        add("Mesh", "show_mesh", "Shows or hides the character mesh.")
+        add("Bones", "show_bones", "Shows or hides the bones (orange lines) and joints (blue dots). They show through the mesh.")
+        add("Grid", "show_grid", "Ground grid.")
+        if anim:
+            add("Trail", "show_trail", "Path of the hips on the ground (bright part: already played).")
+            add("Follow", "follow", "Camera follows the character. Off: the view shows the whole path, so you see it travel "
+                                    "(walk, run and jump really move forward).", anim)
+        lay = ttk.Combobox(common, values=[v[0] for v in autorig_view.LAYOUTS.values()], state="readonly", width=25, font=F)
+        lay.current(0)
+        lay.pack(side="left", pady=px(5))
+
+        def set_layout(e=None):
+            views.set(list(autorig_view.LAYOUTS)[lay.current()])
+            vw.focus_set()
+        lay.bind("<<ComboboxSelected>>", set_layout)
+        tooltip(lay, "Several views at once. Click a view's name (bottom left) to change it; double click a view to show it big, "
+                     "and again to go back. Joints are edited and weights painted in the main view.")
+        bar.layout_box, bar.set_layout = lay, set_layout
+        add("Weights", "show_weights", "Colours each vertex with the colour of the bone that moves it most. Available after rigging.",
+            gap=12, to=own)
+        add("Wire", "wire", "Shows the mesh as a wireframe.", to=own)
+        add("🔒 Lock", "lock_view", "Keeps Front / Back / Side / Top / Bottom views fixed: left drag pans instead of turning "
+                                   "the camera, so the view never changes while you edit joints. Perspective still orbits.", to=own)
         if not anim:
-            tk.Frame(bar, bg=C["border"], width=1).pack(side="left", fill="y", padx=px(8), pady=px(6))
-            b = toggle_btn(bar, "✥ Edit Joints", lambda: vw.edit, lambda v: set_edit_mode(v),
-                           "Move the joints by hand: click a blue dot and drag it, then re-rig. Available after rigging.")
-            b.pack(side="left", padx=(0, 1), pady=px(4))
-            b.attr = "edit"
-            tg.append(b)
-            b = toggle_btn(bar, "🖌 Paint Weights", lambda: vw.paint, lambda v: set_paint_mode(v),
-                           "Fix the skin weights by hand: pick a bone, then paint where it should (Add) or should not "
-                           "(Subtract) move the mesh, or Smooth the edges. Available after rigging.")
-            b.pack(side="left", padx=(0, 1), pady=px(4))
-            b.attr = "paint"
-            tg.append(b)
+            add("✥ Edit Joints", "edit", "Move the joints by hand: click a blue dot and drag it, then re-rig. Available after rigging.",
+                lambda v: set_edit_mode(v), 8, own)
+            add("🖌 Paint Weights", "paint", "Fix the skin weights by hand: pick a bone, then paint where it should (Add) or should not "
+                                           "(Subtract) move the mesh, or Smooth the edges. Available after rigging.",
+                lambda v: set_paint_mode(v), to=own)
+        reset = Chip(row, text="Reset View", font=F, padx=px(9), pady=px(3), cursor="hand2", bg="#2c2c2c", fg="#cfcfcf")
+        reset.pack(side="right", padx=px(8), pady=px(5))
+        reset.bind("<Button-1>", lambda e: [v.reset_view() for v in [vw] + vw.mirrors])
+        common.pack(side="left")
+        two_rows(bar, common, own, reset)
+        tooltip(reset, "Camera back to the start. Left drag turns, right drag moves, the wheel zooms, F frames the whole model.")
 
         def refresh(*_):
-            for name, b in vbtn.items():
-                on = vw.view_name == name
-                b.configure(bg=C["accent"] if on else C["btn"], fg="#ffffff" if on else C["text"])
             for b in tg:
                 if b.attr == "show_weights":
                     b.set_enabled(vw.has_rig)
@@ -816,16 +1048,19 @@ def gui(autorun=False):
         refresh()
         return bar
 
-    vp_holder = tk.Frame(vp_body, bg="#1c1c1c")
+    vp_holder = tk.Frame(vp_body, bg="#1a1a1a")
     if VIEW_OK:
-        vw = autorig_view.Viewport(vp_holder, bg=(0.11, 0.11, 0.11))
-        vp_tools = view_toolbar(vp_body, vw)
+        vw = autorig_view.Viewport(vp_holder)
+
+        def take_drops(v):  # a file can be dropped on every view
+            try:
+                v.drop_target_register(DND_FILES)
+                v.dnd_bind("<<Drop>>", on_drop)
+            except Exception:
+                pass
+        views = autorig_view.Views(vp_holder, vw, take_drops)
+        vp_tools = view_toolbar(vp_head, vw, views)
         vw.on_change = lambda v: vp_tools.refresh()
-        vp_tools.pack(fill="x", padx=px(4))
-        tk.Label(vp_tools, text="LMB orbit · RMB pan · F frame", bg=C["panel2"],
-                 fg=C["dim"], font=FS).pack(side="right", padx=px(6))
-        vp_turn = tk.Frame(vp_body, bg=C["panel2"])
-        vp_turn.pack(fill="x", padx=px(4))
         tk.Label(vp_turn, text="Orientation", bg=C["panel2"], fg=C["dim"], font=FS).pack(side="left", padx=(px(4), px(8)))
         Rz = lambda d: np.round([[math.cos(math.radians(d)), -math.sin(math.radians(d)), 0],
                                  [math.sin(math.radians(d)), math.cos(math.radians(d)), 0], [0, 0, 1]])
@@ -840,18 +1075,19 @@ def gui(autorun=False):
                             ("⇅ Upside Down", Ry(180), "Flips the character upside down."),
                             ("⤓ Tip Forward 90°", Rx(-90), "Tips the character forward 90°: stands up a model lying on its back, lays down a standing one."),
                             ("⤒ Tip Back 90°", Rx(90), "Tips the character back 90°: stands up a model lying on its front.")):
-            b = tk.Label(vp_turn, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
-            b.pack(side="left", padx=(0, 1), pady=px(4))
+            b = Chip(vp_turn, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
+            b.pack(side="left", padx=(0, px(4)), pady=px(4))
             b.bind("<Button-1>", lambda e, R=R: turn_model(R))
             tooltip(b, tip)
             turn_btns.append(b)
-        b_treset = tk.Label(vp_turn, text="Reset", font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
-        b_treset.pack(side="left", padx=(px(6), 1), pady=px(4))
+        b_treset = Chip(vp_turn, text="Reset", font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
+        b_treset.pack(side="left", padx=(px(4), px(4)), pady=px(4))
         b_treset.bind("<Button-1>", lambda e: turn_model(None))
         turn_btns.append(b_treset)
         tooltip(b_treset, "Back to the orientation of the file (automatic orientation is used again).")
-        vp_turn_lbl = tk.Label(vp_turn, text="", bg=C["panel2"], fg=C["dim"], font=FS)
+        vp_turn_lbl = tk.Label(vp_row, text="", bg=C["panel2"], fg=C["dim"], font=FS)
         vp_turn_lbl.pack(side="right", padx=px(6))
+        two_rows(vp_bar, vp_turn, vp_acts, fixed=vp_turn_lbl)
         # joint editing bar (shown in edit mode)
         vp_edit = tk.Frame(vp_body, bg="#2b2a20")
         el = tk.Label(vp_edit, text="✥ Edit", bg="#2b2a20", fg="#ffd84a", font=FB)
@@ -864,28 +1100,28 @@ def gui(autorun=False):
         ed_mirror = toggle_btn(vp_edit, "Mirror L/R", lambda: vw.mirror, lambda v: setattr(vw, "mirror", v),
                                "Moving a left joint also moves the right one as a mirror image (and the other way round).")
         ed_mirror.pack(side="left", padx=(0, 1), pady=px(4))
-        ed_reset = tk.Label(vp_edit, text="Reset", font=FS, padx=px(7), pady=px(2), cursor="hand2",
+        ed_reset = Chip(vp_edit, text="Reset", font=FS, padx=px(7), pady=px(2), cursor="hand2",
                             bg=C["btn"], fg=C["text"])
         ed_reset.pack(side="left", padx=(px(4), 1), pady=px(4))
         ed_reset.bind("<Button-1>", lambda e: vw.reset_joints())
         tooltip(ed_reset, "Puts every joint back where the automatic rig placed it.")
         for txt, fn, tip in (("Save…", lambda: save_joint_preset(), "Saves these joint positions to a file, to reuse them on a similar character."),
                              ("Load…", lambda: load_joint_preset(), "Loads joint positions saved with 'Save…'. They are fitted to this model's height and position.")):
-            jb = tk.Label(vp_edit, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
+            jb = Chip(vp_edit, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
             jb.pack(side="left", padx=(1, 0), pady=px(4))
             jb.bind("<Button-1>", lambda e, fn=fn: fn())
             tooltip(jb, tip)
         ed_modes = {}
         for key, txt, tip in (("move", "✥ Move", "Arrows: move the joint along X / Y / Z  (W)"),
                               ("rotate", "⟲ Rotate", "Rings: turn the joints below the selected one around X / Y / Z  (E)")):
-            mb = tk.Label(vp_edit, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
+            mb = Chip(vp_edit, text=txt, font=FS, padx=px(7), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
             mb.pack(side="left", padx=(px(6) if key == "move" else 1, 0), pady=px(4))
             mb.bind("<Button-1>", lambda e, k=key: vw.set_gizmo(k))
             tooltip(mb, tip)
             ed_modes[key] = mb
         for txt, fn, tip in (("↶", lambda: vw.undo(), "Undo the last joint move  (Ctrl+Z)"),
                              ("↷", lambda: vw.redo(), "Redo  (Ctrl+Shift+Z)")):
-            ub = tk.Label(vp_edit, text=txt, font=FB, padx=px(8), pady=0, cursor="hand2", bg=C["btn"], fg=C["text"])
+            ub = Chip(vp_edit, text=txt, font=FB, padx=px(8), pady=0, cursor="hand2", bg=C["btn"], fg=C["text"])
             ub.pack(side="left", padx=(px(4) if txt == "↶" else 1, 0), pady=px(4))
             ub.bind("<Button-1>", lambda e, fn=fn: fn())
             tooltip(ub, tip)
@@ -910,7 +1146,7 @@ def gui(autorun=False):
         pl = tk.Label(vp_paint, text="🖌 Paint", bg="#20262e", fg="#8cc8ff", font=FB)
         pl.pack(side="left", padx=(px(8), px(8)))
         tooltip(pl, "Drag on the mesh to paint the chosen bone's weight.  Ctrl+click: pick the bone under the cursor.  "
-                    "Alt+drag: orbit · RMB: pan · wheel: zoom · Ctrl+Z: undo a stroke.")
+                    "Alt+drag: orbit · RMB: pan · wheel: zoom · Ctrl+Z / Ctrl+Shift+Z: undo / redo a stroke.")
         v_pbone = tk.StringVar()
         cb_bone = ttk.Combobox(vp_paint, textvariable=v_pbone, state="readonly", width=14, font=FS)
         cb_bone.pack(side="left", pady=px(4))
@@ -926,10 +1162,14 @@ def gui(autorun=False):
             sc_.configure(width=px(60))
             sc_.pack(side="left", pady=px(4))
             tooltip(sc_, tip)
-        pb_undo = tk.Label(vp_paint, text="↶", font=FB, padx=px(8), pady=0, cursor="hand2", bg=C["btn"], fg=C["text"])
+        pb_undo = Chip(vp_paint, text="↶", font=FB, padx=px(8), pady=0, cursor="hand2", bg=C["btn"], fg=C["text"])
         pb_undo.pack(side="left", padx=(px(8), 0), pady=px(4))
         pb_undo.bind("<Button-1>", lambda e: vw.paint_undo())
         tooltip(pb_undo, "Undo the last stroke  (Ctrl+Z)")
+        pb_redo = Chip(vp_paint, text="↷", font=FB, padx=px(8), pady=0, cursor="hand2", bg=C["btn"], fg=C["text"])
+        pb_redo.pack(side="left", padx=(px(4), 0), pady=px(4))
+        pb_redo.bind("<Button-1>", lambda e: vw.paint_redo())
+        tooltip(pb_redo, "Redo the stroke  (Ctrl+Shift+Z)")
         pb_apply = button(vp_paint, "✔  Apply", lambda: apply_weights(), "primary")
         pb_apply.pack(side="left", padx=px(8), pady=px(3))
         tooltip(pb_apply, "Writes the painted weights into the rig result (FBX / GLB / BLEND in the work folder). "
@@ -952,8 +1192,9 @@ def gui(autorun=False):
         cb_bone.bind("<<ComboboxSelected>>", pick_bone_from_list)
     else:
         vw = None
-    vp_holder.pack(fill="both", expand=True, padx=px(4), pady=(0, px(4)))
-    vp_msg = tk.Label(vp_holder, bg="#1c1c1c", fg="#8a8a8a", font=("Segoe UI", 11), justify="center")
+        vp_acts.pack(side="left")
+    vp_holder.pack(fill="both", expand=True)
+    vp_msg = tk.Label(vp_holder, bg="#292b30", fg="#8a8a8a", font=("Segoe UI", 11), justify="center")
 
     def vp_message(text):
         if text:
@@ -962,7 +1203,7 @@ def gui(autorun=False):
         else:
             vp_msg.place_forget()
     if vw is not None:
-        vw.pack(fill="both", expand=True)
+        vp_msg.lift()
         vp_message("Drop a character model here, or choose one under 'Character Model' on the left")
     else:
         vp_message("Install the libraries for the 3D viewport with this command\n\n"
@@ -982,7 +1223,7 @@ def gui(autorun=False):
             set_paint_mode(False)
         vw.set_edit(on and not state["busy"])
         if vw.edit:
-            vp_edit.pack(fill="x", padx=px(4), before=vp_holder)
+            vp_edit.pack(fill="x", before=vp_holder)
             vw.mirror = v_sym.get()
             ed_mirror.paint()
             set_status("Edit Joints  →  hover a dot to see its name, drag it or its arrows, then press 'Auto Rig'", "idle")
@@ -1003,7 +1244,7 @@ def gui(autorun=False):
             ed_joint.configure(text="no joint selected")
         ed_rerig.set_enabled((v.joints_changed or (state["joints"] is not None and not state["result"]))
                              and not state["busy"])
-        b_run.set_kind("normal" if (state["result"] and not v.joints_changed) else "primary")
+        b_run.set_kind("bar" if (state["result"] and not v.joints_changed) else "main")
 
     def edited_joints_file():
         """the shown joints (edited or not) as a --joints file, or None"""
@@ -1106,7 +1347,7 @@ def gui(autorun=False):
             vw.paint = True
             vw.show_weights = True
             vw._heat()
-            vp_paint.pack(fill="x", padx=px(4), before=vp_holder)
+            vp_paint.pack(fill="x", before=vp_holder)
             set_status("Paint Weights  →  choose a bone (or Ctrl+click the mesh), paint, then 'Apply'", "idle")
         else:
             if vw.paint:
@@ -1141,9 +1382,9 @@ def gui(autorun=False):
                 "--outdir", os.path.dirname(blend), "--name", base]
 
         def ok(done):
-            vw._paint_undo = []
+            vw.clear_paint_history()
             on_paint(vw)
-            log("Painted weights applied to the rig result. Press 'Save Result' to save the files.", "ok")
+            log("Painted weights applied to the rig result. Press '" + KEEP + "' to keep it.", "ok")
             set_status("Weights applied  →  'Save Result' saves them", "ok")
         launch(build_cmd(b, args), "Apply weights", ok)
 
@@ -1237,11 +1478,45 @@ def gui(autorun=False):
         log("Back to the unrigged model. The joints / rig result were discarded.")
         set_status("Back to the unrigged model  →  press 'Detect Joints' (F4)", "idle")
 
-    def new_project():
+    def show_reset_menu():
+        """What can be reset, under the Reset button. The same three choices in every program."""
+        mnu = tk.Menu(root, tearoff=0, bg=C["panel2"], fg=C["text"], activebackground=C["accent"], activeforeground="#ffffff", bd=0, font=F)
+        mnu.add_command(label="Options Only", command=reset_options)
+        mnu.add_command(label="Model and Result Only", accelerator="Ctrl+N", command=new_project)
+        mnu.add_separator()
+        mnu.add_command(label="Everything", command=lambda: new_project(options=True))
+        mnu.tk_popup(b_reset.winfo_rootx(), b_reset.winfo_rooty() + b_reset.winfo_height())
+
+    def reset_options(ask=True):
+        """The options as in a new installation. The model, the output folder, the engine path and the recent models stay."""
         if state["busy"]:
             return
-        if state["result"] and not messagebox.askyesno(
-                "New", "The current rig result has not been saved to the output folder.\nDiscard it and start over?"):
+        fresh = [(v_fbx, True), (v_glb, False), (v_blend, False), (v_skin, "voxel"), (v_res, 128), (v_orient, True), (v_sym, True),
+                 (v_anim, False), (v_prev, True), (v_fing, "5"), (v_preset, "unity"), (v_inplace, False),
+                 *((v, k == "test") for k, v in v_clips.items()), *((v, False) for v in v_extra.values())]
+
+        def differs(v, value):
+            try:
+                return v.get() != value
+            except tk.TclError:  # a number field that was emptied
+                return True
+        changed = [(v, value) for v, value in fresh if differs(v, value)]
+        if changed and ask and not messagebox.askyesno("Reset", "Put all options back to their defaults?\nThis cannot be undone."):
+            return
+        for v, value in changed:
+            v.set(value)
+        save_settings()
+        log("The options are back to their defaults.")
+
+    def new_project(options=False):
+        if state["busy"]:
+            return
+        unsaved = state["result"] and state["saved_run"] != state["runs"]
+        ask = ("The current rig result has not been saved to the output folder.\nDiscard it and start over?" if unsaved
+               else "Clear the model and start over?" if v_input.get().strip() or state["base"] is not None else "")
+        if options:
+            ask = (ask or "Start over?") + "\nThe options go back to their defaults too. This cannot be undone."
+        if ask and not messagebox.askyesno("Reset", ask):
             return
         state["view_tok"] += 1  # ignore a model that is still loading
         drop_result()
@@ -1257,6 +1532,8 @@ def gui(autorun=False):
         vp_cap.configure(text="")
         save_settings()
         log("──────── New ────────", "stage")
+        if options:
+            reset_options(ask=False)
         set_status("Ready", "idle")
 
     def show_model(path, caption):
@@ -1279,15 +1556,21 @@ def gui(autorun=False):
         return True
 
     # ----- output log
-    clr = button(lg_bar, "Clear", lambda: clear_log(), "small")
-    clr.pack(side="right", padx=px(8), pady=px(5))
-    logbox = tk.Text(lg_body, wrap="word", font=FM, bg="#121212", fg=C["text"], relief="flat", bd=0,
-                     padx=px(10), pady=px(6), highlightthickness=0, insertbackground=C["text"],
-                     selectbackground=C["accent"], selectforeground="#ffffff", spacing1=px(1))
+    clr = button(lg_bar, "Clear", lambda: clear_log(), "head")
+    clr.pack(side="right", fill="y", padx=px(8), pady=(int(4 * S), int(3.5 * S)))
+    logbox = tk.Text(lg_body, height=1, wrap="word", font=FM, bg="#1a1a1a", fg=C["text"], relief="flat", bd=0,
+                     padx=int(10 * S), pady=int(7.4 * S), highlightthickness=0, insertbackground=C["text"],
+                     selectbackground=C["accent"], selectforeground="#ffffff")
     lsb = ttk.Scrollbar(lg_body, orient="vertical", command=logbox.yview, style="UE.Vertical.TScrollbar")
-    logbox.configure(yscrollcommand=lsb.set)
-    lsb.pack(side="right", fill="y")
-    logbox.pack(fill="both", expand=True)
+
+    def log_scroll(a, b):
+        lsb.set(a, b)
+        if float(a) <= 0.0 and float(b) >= 1.0:
+            lsb.pack_forget()
+        elif not lsb.winfo_manager():
+            lsb.pack(side="right", fill="y", before=logbox)
+    logbox.configure(yscrollcommand=log_scroll)
+    logbox.pack(side="left", fill="both", expand=True)
     for tag, col in (("time", "#5a5a5a"), ("info", C["text"]), ("stage", C["stage"]), ("ok", C["ok"]),
                      ("warn", C["warn"]), ("err", C["err"]), ("raw", "#8b8b8b")):
         logbox.tag_configure(tag, foreground=col)
@@ -1298,7 +1581,7 @@ def gui(autorun=False):
         logbox.configure(state="normal")
         for line in s.split("\n"):
             logbox.insert("end", time.strftime("[%H:%M:%S] "), "time")
-            logbox.insert("end", f"{cat}: {lvl}{line}\n", kind)
+            logbox.insert("end", f"{lvl}{line}\n", kind)
         logbox.configure(state="disabled")
         logbox.see("end")
 
@@ -1311,6 +1594,8 @@ def gui(autorun=False):
     def set_busy(b):
         state["busy"] = b
         b_sample.set_enabled(not b)
+        b_model.set_enabled(not b)
+        b_reset.set_enabled(not b)
         b_stop.set_enabled(b)
         if b and vw is not None and vw.edit:
             set_edit_mode(False)
@@ -1321,16 +1606,17 @@ def gui(autorun=False):
     def upd_result_btns():
         r = state["result"]
         b_save.set_enabled(bool(r) and not state["busy"])
+        b_keep.set_enabled(bool(r) and not state["busy"])
         b_unrig.set_enabled(bool(r or state["joints"]) and not state["busy"] and state["base"] is not None)
         upd_turn_btns()
         has_model = state["base"] is not None or bool(v_input.get().strip())
         b_det.set_enabled(not state["busy"] and has_model)
         # once the joints are found, the next step (Auto Rig) is the blue one
-        b_det.set_kind("normal" if (state["joints"] or r) else "primary")
+        b_det.set_kind("bar" if (state["joints"] or r) else "main")
         # after rigging, saving is the next step (Auto Rig turns blue again if joints are edited)
         edited = bool(vw is not None and getattr(vw, "joints_changed", False))
-        b_run.set_kind("normal" if (r and not edited) else "primary")
-        b_save.set_kind("primary" if r else "normal")
+        b_run.set_kind("bar" if (r and not edited) else "main")
+        (b_keep if studio_link.active() else b_save).set_kind("main" if r else "bar")
         b_run.set_enabled(not state["busy"] and bool(state["joints"] or r))
         b_img.set_enabled(bool(r and r.get("preview") and os.path.isfile(r["preview"])))
         b_anim.set_enabled(bool(r) and vw is not None and state["model"] is not None and "anim" in state["model"])
@@ -1470,9 +1756,9 @@ def gui(autorun=False):
                 vw.show_bones = True
                 vp_tools.refresh()
             upd_result_btns()
-            set_status(f"Rigging done  ·  quality score {score} / 100  ·  check it in the viewport, then press 'Save Result'",
+            set_status(f"Rigging done  ·  quality score {score} / 100  ·  check the joints in the viewport, then press '{KEEP}'",
                        "ok" if (score or 0) >= 80 else "warn")
-            log("Rigging done. Nothing is saved yet: press 'Save Result' to save it to the output folder.", "ok")
+            log("Rigging done. Nothing is saved yet: press '" + KEEP + "'.", "ok")
             for wmsg in done.get("warnings") or []:
                 log("Check the skeleton: " + wmsg, "warn")
             if done.get("warnings"):
@@ -1480,6 +1766,45 @@ def gui(autorun=False):
             elif score is not None and score < 80:
                 log("The quality score is low. Try a higher voxel resolution or another skinning method.", "warn")
         launch(build_cmd(b, args), "Auto rig", ok)
+
+    def confirm_result():
+        """inside Actorsmith Studio: the rigged character goes into its library"""
+        r = state["result"]
+        if not r or state["busy"]:
+            return
+        if vw is not None and vw.weights_changed:
+            messagebox.showinfo("Confirm", "The painted weights are not in the rig yet.\nPress 'Apply' in the paint bar first, then Confirm.")
+            return
+        outs = {os.path.splitext(f)[1].lower(): f for f in (r.get("outputs") or []) if os.path.isfile(f)}
+        file = outs.get(".fbx") or outs.get(".glb")
+        try:
+            if not file:
+                raise OSError("The rig result has no FBX or GLB file. Rig again.")
+            name = studio_link.keep("characters", os.path.splitext(os.path.basename(file))[0], file, "Rigsmith AutoRig")
+        except OSError as e:
+            messagebox.showerror("Confirm", f"The character could not be confirmed.\n\n{e}")
+            return
+        state["saved_run"] = state["runs"]
+        log(f"Confirmed. It is under My Characters on the left: {name}", "ok")
+        set_status(f"Confirmed  ·  {name}  ·  see My Characters on the left", "ok")
+
+    def open_from_studio():
+        """opens what was picked in Actorsmith Studio's list"""
+        root.after(250, open_from_studio)
+        if root.grab_current() is not None:  # a window of its own waits for an answer
+            return
+        wanted = studio_link.receive()
+        if not wanted:
+            return
+        if state["busy"]:
+            messagebox.showinfo("Rigsmith AutoRig", "Pick it again when the current job has finished.")
+            return
+        if state["result"] and state["saved_run"] != state["runs"] and not messagebox.askyesno(
+                "Rigsmith AutoRig", "The current rig result has not been confirmed or saved.\nOpen another character without keeping it?"):
+            return
+        v_input.set(wanted[1])
+        log(f"Opened from My Characters: {wanted[1]}")
+        set_status("Model loaded  →  press 'Detect Joints' (F4)", "idle")
 
     def save_result():
         """ask where and in which formats, then copy the result there"""
@@ -1499,10 +1824,8 @@ def gui(autorun=False):
         tk.Label(body, text="Save to folder", bg=C["bg"], fg=C["text"], font=F).pack(anchor="w")
         fr = tk.Frame(body, bg=C["bg"])
         fr.pack(fill="x", pady=(px(4), px(12)))
-        v_dst = tk.StringVar(value=v_out.get().strip() or os.path.join(os.path.dirname(r["input"]), "rigged"))
-        tk.Entry(fr, textvariable=v_dst, bg=C["input"], fg=C["text"], relief="flat", bd=0, font=F,
-                 highlightthickness=1, highlightbackground=C["border"], highlightcolor=C["accent"],
-                 insertbackground=C["text"]).pack(side="left", fill="x", expand=True, ipady=px(4))
+        v_dst = tk.StringVar(value=v_out.get().strip() or os.path.join(studio_link.outside(os.path.dirname(r["input"])), "rigged"))
+        ttk.Entry(fr, textvariable=v_dst, font=F).pack(side="left", fill="x", expand=True)
 
         def pick():
             p_ = filedialog.askdirectory(title="Save to folder", initialdir=v_dst.get() if os.path.isdir(v_dst.get()) else None, parent=win)
@@ -1585,8 +1908,9 @@ def gui(autorun=False):
                     log(f"Saved: {out}  ({dict(PRESETS)[v_preset.get()]}{', in place' if v_inplace.get() else ''})", "ok")
                     for f in saved:
                         log("  ✔ " + os.path.basename(f), "ok")
+                    state["saved_run"] = state["runs"]
                     set_status(f"Saved  ·  {', '.join(x.upper() for x in fm)}  ·  {out}", "ok")
-                    messagebox.showinfo("Saved", f"Saved {len(saved)} file(s) to:\n\n{out}", parent=root)
+                    messagebox.showinfo("Saved", f"Saved {len(saved)} file{'s' if len(saved) != 1 else ''} to:\n\n{out}", parent=root)
                 launch(build_cmd(b, args), "Save", ok)
                 return
             try:
@@ -1606,9 +1930,10 @@ def gui(autorun=False):
             for f in saved:
                 log("  ✔ " + os.path.basename(f), "ok")
             fm_txt = ", ".join(n for k, n, _, var in fmts if var.get() and k in outs)
+            state["saved_run"] = state["runs"]
             set_status(f"Saved  ·  {fm_txt}  ·  {out}", "ok")
-            messagebox.showinfo("Saved", f"Saved {len(saved)} file(s) ({fm_txt}) to:\n\n{out}", parent=root)
-        b_ok = button(bar, "⭳  Save", do_save, "primary")
+            messagebox.showinfo("Saved", f"Saved {len(saved)} file{'s' if len(saved) != 1 else ''} ({fm_txt}) to:\n\n{out}", parent=root)
+        b_ok = button(bar, "export  Save", do_save, "primary")
         b_ok.pack(side="right", padx=(px(6), px(14)), pady=px(10))
         button(bar, "Cancel", win.destroy, "normal").pack(side="right", pady=px(10))
         for var in [v_dst, v_extra] + [f[3] for f in fmts]:
@@ -1716,16 +2041,15 @@ def gui(autorun=False):
             except tk.TclError:
                 pass
         r = state["result"] or {}
-        win = popup("Test Animation  ·  " + os.path.basename(r.get("input", "")), 980, 760)
+        win = popup("Test Animation  ·  " + os.path.basename(r.get("input", "")), 1180, 760)
         state["anim_win"] = win
         holder = tk.Frame(win, bg="#1c1c1c")
-        av = autorig_view.Viewport(holder, bg=(0.11, 0.11, 0.11))
-        tools = view_toolbar(win, av, anim=True)
+        av = autorig_view.Viewport(holder)
+        tools = view_toolbar(tk.Frame(win, bg=C["bar"]), av, autorig_view.Views(holder, av), anim=lambda v: set_follow(v))
         tools.pack(fill="x", padx=px(4))
         holder.pack(fill="both", expand=True, padx=px(4))
-        av.pack(fill="both", expand=True)
-        ctl = tk.Frame(win, bg=C["panel2"])
-        ctl.pack(fill="x", padx=px(4), pady=(0, px(4)))
+        ctl = tk.Frame(win, bg="#1a1a1a", padx=px(8), pady=px(5))  # the playback bar, as in the other programs
+        ctl.pack(side="bottom", fill="x", padx=px(4), pady=(0, px(4)), before=tools)
         # clip list on the left
         side = tk.Frame(win, bg=C["panel2"], width=px(150))
         side.pack(side="left", fill="y", padx=(px(4), 0), pady=(0, px(4)), before=holder)
@@ -1735,16 +2059,40 @@ def gui(autorun=False):
         offs = np.r_[0, np.cumsum(m["clip_len"])] if has_clips else None
         cbtn = []
         cur = {"i": 0}
-        v_fr = tk.IntVar(value=0)
-        b_play = button(ctl, "❚❚  Pause", lambda: av.toggle_play(), "normal")
-        b_play.pack(side="left", padx=px(8), pady=px(6))
-        n = len(m["anim"])
-        sc = tk.Scale(ctl, from_=0, to=n - 1, orient="horizontal", variable=v_fr, showvalue=False,
-                      bg="#c8c8c8", fg=C["text"], troughcolor="#3a3a3a", highlightthickness=0, bd=0, width=px(10),
-                      sliderlength=px(14), sliderrelief="flat", activebackground=C["accent"], command=lambda v: (av.stop(), av.set_frame(int(float(v)))))
-        sc.pack(side="left", fill="x", expand=True, padx=px(8))
-        lab = tk.Label(ctl, text="", bg=C["panel2"], fg=C["text"], font=FM, width=20)
-        lab.pack(side="left", padx=px(8))
+        icons = {kind: tk.PhotoImage(data=autorig_view.transport_icon(kind, px(20)))
+                 for kind in ("first", "back", "reverse", "play", "pause", "next", "last")}
+
+        def small(kind, cmd, tip):
+            b = Chip(ctl, image=icons[kind], bg=C["btn"], padx=px(10), pady=px(3))
+            b.pack(side="left", padx=(0, px(8)))
+            b.bind("<Button-1>", lambda e: cmd())
+            b.bind("<Enter>", lambda e: b.configure(bg=C["btn_h"]), add="+")
+            b.bind("<Leave>", lambda e: b.configure(bg=C["btn"]), add="+")
+            tooltip(b, tip)
+            return b
+        small("first", lambda: av.seek(0), "First frame (Home)")
+        small("back", lambda: av.seek(av.frame - 1), "One frame back (Left)")
+        b_rev = small("reverse", lambda: av.toggle_play(-1), "Play backwards / pause")
+        b_play = small("play", lambda: av.toggle_play(1), "Play / pause (Space)")
+        small("next", lambda: av.seek(av.frame + 1), "One frame on (Right)")
+        small("last", lambda: av.seek(av.n_frames - 1), "Last frame (End)")
+        keep = tk.Frame(ctl, bg="#1a1a1a")  # In / Out / All
+        keep.pack(side="left")
+        v_loop = tk.BooleanVar(value=av.repeat)
+        v_loop.trace_add("write", lambda *_: setattr(av, "repeat", v_loop.get()))
+        lb_loop = tk.Label(ctl, text="Loop", bg="#1a1a1a", fg=C["text"], font=F, padx=0)
+        lb_loop.pack(side="right", padx=(px(8), px(2)))
+        lb_loop.bind("<Button-1>", lambda e: v_loop.set(not v_loop.get()))
+        b_loop = checkbox(ctl, v_loop, "#1a1a1a")
+        b_loop.pack(side="right")
+        for w in (lb_loop, b_loop):
+            tooltip(w, "Start again at the end. Off: stop there.")
+        right = tk.Frame(ctl, bg="#1a1a1a")
+        right.pack(side="right")
+        lab = tk.Label(right, text="", bg="#1a1a1a", fg=C["text"], font=F, anchor="e", width=22)
+        lab.pack(side="left", padx=(0, px(8)))
+        sc = autorig_view.SeekBar(ctl, px(100) / 100, "#1a1a1a", lambda f: (av.stop(), av.set_frame(f)))
+        sc.pack(side="left", fill="x", expand=True, padx=(0, px(8)))
 
         def set_follow(v):
             av.follow = v
@@ -1757,18 +2105,18 @@ def gui(autorun=False):
                     d = p_[av.frame] - p_[0]
                     av.target = av.target + np.array([d[0], d[1], 0.0], np.float32)
                 av.request()
-        b_follow = toggle_btn(ctl, "🎥 Follow", lambda: av.follow, set_follow,
-                              "Camera follows the character. Off: the view shows the whole path, so you see it travel "
-                              "(walk, run and jump really move forward).")
-        b_follow.pack(side="left", padx=(0, px(8)))
         # playback speed
-        v_speed = tk.StringVar(value=str(st.get("anim_speed", "1")))
-        segmented(ctl, v_speed, [("0.25", "¼×"), ("0.5", "½×"), ("1", "1×"), ("2", "2×")]).pack(side="left", padx=(0, px(8)))
+        speeds = {"0.1x": 0.1, "0.25x": 0.25, "0.5x": 0.5, "1x": 1.0, "2x": 2.0}
+        cb_speed = ttk.Combobox(right, values=list(speeds), state="readonly", width=6, font=F)
+        cb_speed.set(next((k for k, v in speeds.items() if f"{v:g}" == str(st.get("anim_speed", "1"))), "1x"))
+        tooltip(cb_speed, "Playback speed")
 
         def set_speed(*_):
-            av.speed = float(v_speed.get())
-            st["anim_speed"] = v_speed.get()
-        v_speed.trace_add("write", set_speed)
+            av.speed = speeds[cb_speed.get()]
+            st["anim_speed"] = f"{av.speed:g}"
+            av.focus_set()
+        cb_speed.bind("<<ComboboxSelected>>", set_speed)
+        cb_speed.pack(side="left", padx=(0, px(8)))
         set_speed()
 
         # loop range: [ = start here, ] = end here
@@ -1783,8 +2131,8 @@ def gui(autorun=False):
             changed(av)
         for txt, key, tip in (("[ In", "in", "Loop starts at this frame  ( [ )"), ("Out ]", "out", "Loop ends at this frame  ( ] )"),
                               ("⟲ All", "clear", "Play the whole clip again")):
-            lb_ = tk.Label(ctl, text=txt, font=FS, padx=px(6), pady=px(2), cursor="hand2", bg=C["btn"], fg=C["text"])
-            lb_.pack(side="left", padx=(0, 1))
+            lb_ = Chip(keep, text=txt, font=F, padx=px(9), pady=px(3), cursor="hand2", bg=C["btn"], fg=C["text"])
+            lb_.pack(side="left", padx=(0, px(8)))
             lb_.bind("<Button-1>", lambda e, k=key: set_loop(k))
             tooltip(lb_, tip)
         win.bind("<bracketleft>", lambda e: set_loop("in"))
@@ -1792,9 +2140,11 @@ def gui(autorun=False):
 
         def changed(v):
             tools.refresh()
-            v_fr.set(v.frame)
-            lab.configure(text=f"{v.frame + 1:3d} / {v.n_frames}" + (f"  ⟲{v.loop[0] + 1}-{v.loop[1] + 1}" if v.loop else ""))
-            b_play.configure(text="❚❚  Pause" if v.playing else "▶  Play")
+            sc.show(v.frame, 0, v.n_frames - 1)
+            text = (f"⟲{v.loop[0] + 1}-{v.loop[1] + 1}      " if v.loop else "") + f"{v.frame + 1} / {v.n_frames}    {v.frame / 30:5.2f} s"
+            lab.configure(text=text, width=max(22, len(text) + 2))
+            b_play.configure(image=icons["pause" if v.playing and v.direction > 0 else "play"])
+            b_rev.configure(image=icons["pause" if v.playing and v.direction < 0 else "reverse"])
         av.on_change = changed
 
         def pick(i):
@@ -1805,9 +2155,7 @@ def gui(autorun=False):
             playing = av.playing or av.model is None
             av.set_model(am, keep_camera=av.model is not None)
             set_follow(av.follow)  # new clip: frame its path (or the character)
-            b_follow.paint()
             av.loop = None
-            sc.configure(to=len(am["anim"]) - 1)
             for j, b in enumerate(cbtn):
                 on = j == i
                 b.configure(bg=C["accent"] if on else C["btn"], fg="#ffffff" if on else C["text"])
@@ -1832,7 +2180,11 @@ def gui(autorun=False):
         av.show_bones = True
         pick(min(state.pop("anim_pick", 0), len(names) - 1))
         win.after(300, av.play)
-        win.bind("<space>", lambda e: av.toggle_play())
+        win.bind("<space>", lambda e: av.toggle_play(av.direction))
+        win.bind("<Left>", lambda e: av.seek(av.frame - 1))
+        win.bind("<Right>", lambda e: av.seek(av.frame + 1))
+        win.bind("<Home>", lambda e: av.seek(0))
+        win.bind("<End>", lambda e: av.seek(av.n_frames - 1))
 
         def close():
             av.stop()
@@ -2060,10 +2412,9 @@ def gui(autorun=False):
                 else:
                     ok, done, err, on_ok = val
                     set_busy(False)
-                    el_lbl.configure(text=f"{state.get('job_title', '')} {'took' if ok else 'stopped after'} "
-                                          f"{time.time() - state.get('t0', time.time()):.0f}s")
+                    el_lbl.configure(text=f"{time.time() - state.get('t0', time.time()):.0f} s")
                     if ok:
-                        set_progress(1.0, C["ok"])
+                        set_progress(1.0)
                         on_ok(done)
                     else:
                         set_progress(1.0, C["err"])
@@ -2074,14 +2425,23 @@ def gui(autorun=False):
             pass
         if state["busy"] and state.get("t0"):
             t = int(time.time() - state["t0"])
-            el_lbl.configure(text=f"⏱ {t // 60}:{t % 60:02d}   ·   Esc / ■ Stop to cancel")
+            el_lbl.configure(text=f"{t} s  ·  Esc to stop")
         root.after(100, poll)
 
     def on_close():
+        if state["busy"]:
+            if not messagebox.askyesno("Rigsmith AutoRig", "A job is still running.\nStop it and quit?", default="no", icon="warning"):
+                return
+        elif state["result"] and state["saved_run"] != state["runs"]:
+            if not messagebox.askyesno("Rigsmith AutoRig", "The rig result has not been saved to the output folder.\nQuit without saving it?",
+                                       default="no", icon="warning"):
+                return
         save_settings()
         if state["busy"]:
             stop()
         root.destroy()
+        work_lock.close()
+        shutil.rmtree(WORK, ignore_errors=True)
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.bind("<F5>", lambda e: start_rig())
@@ -2094,12 +2454,18 @@ def gui(autorun=False):
         # only while editing joints: undo / redo joint moves (never touches the rig result)
         if vw is not None and vw.edit and (vw.redo() if redo else vw.undo()):
             set_status(("Redo" if redo else "Undo") + " joint move", "idle")
-        elif vw is not None and vw.paint and not redo and vw.paint_undo():
-            set_status("Undo paint stroke", "idle")
+        elif vw is not None and vw.paint and (vw.paint_redo() if redo else vw.paint_undo()):
+            set_status(("Redo" if redo else "Undo") + " paint stroke", "idle")
         return "break"
-    root.bind("<Control-z>", lambda e: joint_history(False))
-    root.bind("<Control-Z>", lambda e: joint_history(True))  # Ctrl+Shift+Z
-    root.bind("<Control-y>", lambda e: joint_history(True))
+
+    def history_key(e):
+        # by the key, not the letter it types: with Caps Lock on, Ctrl+Z types a capital Z too
+        key = {90: "z", 89: "y"}.get(e.keycode) if os.name == "nt" else e.keysym.lower()
+        if key == "z":
+            return joint_history(bool(e.state & 0x0001))  # with Shift: redo
+        if key == "y":
+            return joint_history(True)
+    root.bind("<Control-KeyPress>", history_key)
 
     def gizmo_key(mode, e):
         # W / E switch the joint gizmo while editing (not while typing in a text field)
@@ -2123,7 +2489,14 @@ def gui(autorun=False):
     else:
         log("Engine ready.")
     log("Ready. Choose a model or drop one on the window, press 'Detect Joints' (F4), fix the joints, then 'Auto Rig' (F5).")
+    if model and os.path.isfile(model):  # opened with a model: the same as dropping it on the window
+        v_input.set(os.path.abspath(model))
+        if not v_out.get():
+            v_out.set(os.path.join(os.path.dirname(os.path.abspath(model)), "rigged"))
+        log(f"Opened model: {model}")
     root.after(300, load_input_view)
+    if studio_link.active():
+        open_from_studio()
     if autorun:  # start rigging right away with the last settings
         root.after(600, lambda: start_rig(direct=True))
     root.mainloop()
